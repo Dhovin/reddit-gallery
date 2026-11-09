@@ -320,21 +320,23 @@ function isHostAllowed(hostname) {
 const REDDIT_DEFAULT_CLIENT_ID = 'ohXpoqrZYub1kg';
 const REDDIT_CLIENT_ID = (process.env.REDDIT_CLIENT_ID || REDDIT_DEFAULT_CLIENT_ID).trim();
 const REDDIT_CLIENT_SECRET = (process.env.REDDIT_CLIENT_SECRET || '').trim();
-const REDDIT_USER_AGENT = 'android:com.reddit.frontpage:v2024.12.0 (by /u/reddit)';
+const REDDIT_MOBILE_USER_AGENT = 'Reddit/Version 2024.37.0/Build 1888053/Android 14';
+const REDDIT_CUSTOM_USER_AGENT = process.env.REDDIT_USER_AGENT || 'reddit-gallery:v1.2.11 (by /u/reddit-gallery-app)';
 
-let cachedRedditToken = null;
+const redditDeviceId = crypto.randomUUID();
+let cachedRedditAuth = null;
 let tokenExpiresAt = 0;
 let tokenFetchPromise = null;
 
-async function getRedditToken(forceRefresh = false) {
+async function getRedditAuth(forceRefresh = false) {
     if (!REDDIT_CLIENT_ID) {
         log.warn('REDDIT_CLIENT_ID is not configured. Reddit API calls will fail without authentication.');
         throw new Error('REDDIT_CLIENT_ID environment variable is missing.');
     }
 
     const now = Date.now();
-    if (!forceRefresh && cachedRedditToken && tokenExpiresAt > now + 60000) {
-        return cachedRedditToken;
+    if (!forceRefresh && cachedRedditAuth && tokenExpiresAt > now + 60000) {
+        return cachedRedditAuth;
     }
 
     if (tokenFetchPromise) {
@@ -347,41 +349,91 @@ async function getRedditToken(forceRefresh = false) {
             const isCustomAuth = Boolean(REDDIT_CLIENT_SECRET);
             const authHeader = 'Basic ' + Buffer.from(`${REDDIT_CLIENT_ID}:${REDDIT_CLIENT_SECRET}`).toString('base64');
 
-            const params = new URLSearchParams();
+            let token;
+            let expiresInSec = 86400;
+            let headers = {};
+
             if (isCustomAuth) {
-                params.append('grant_type', 'client_credentials');
+                const params = new URLSearchParams({ grant_type: 'client_credentials' });
+                const tokenRes = await fetch('https://www.reddit.com/api/v1/access_token', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': authHeader,
+                        'User-Agent': REDDIT_CUSTOM_USER_AGENT,
+                        'Content-Type': 'application/x-www-form-urlencoded'
+                    },
+                    body: params.toString(),
+                    signal: AbortSignal.timeout(10000)
+                });
+
+                if (!tokenRes.ok) {
+                    const errText = await tokenRes.text().catch(() => '');
+                    throw new Error(`Reddit token endpoint returned HTTP ${tokenRes.status}: ${errText.slice(0, 200)}`);
+                }
+
+                const tokenData = await tokenRes.json();
+                if (!tokenData.access_token) {
+                    const errMsg = tokenData.error || 'Token response missing access_token';
+                    throw new Error(`Reddit API token acquisition failed: ${errMsg}`);
+                }
+
+                token = tokenData.access_token;
+                expiresInSec = tokenData.expires_in || 3600;
+                headers = { 'User-Agent': REDDIT_CUSTOM_USER_AGENT };
             } else {
-                params.append('grant_type', 'https://oauth.reddit.com/grants/installed_client');
-                params.append('device_id', crypto.randomUUID());
-            }
-
-            const tokenRes = await fetch('https://www.reddit.com/api/v1/access_token', {
-                method: 'POST',
-                headers: {
+                // Official mobile app OAuth spoofing flow with LOID tracking
+                const mobileHeaders = {
+                    'User-Agent': REDDIT_MOBILE_USER_AGENT,
                     'Authorization': authHeader,
-                    'User-Agent': REDDIT_USER_AGENT,
-                    'Content-Type': 'application/x-www-form-urlencoded'
-                },
-                body: params.toString(),
-                signal: AbortSignal.timeout(10000)
-            });
+                    'Content-Type': 'application/json',
+                    'x-reddit-retry': 'algo=no-retries',
+                    'x-reddit-compression': '1',
+                    'x-reddit-qos': '12.345',
+                    'x-reddit-media-codecs': 'available-codecs=video/avc, video/hevc',
+                    'client-vendor-id': redditDeviceId,
+                    'X-Reddit-Device-Id': redditDeviceId
+                };
 
-            if (!tokenRes.ok) {
-                const errText = await tokenRes.text().catch(() => '');
-                throw new Error(`Reddit token endpoint returned HTTP ${tokenRes.status}: ${errText.slice(0, 200)}`);
+                const tokenRes = await fetch('https://www.reddit.com/auth/v2/oauth/access-token/loid', {
+                    method: 'POST',
+                    headers: mobileHeaders,
+                    body: JSON.stringify({ scopes: ['*', 'email', 'pii'] }),
+                    signal: AbortSignal.timeout(10000)
+                });
+
+                if (!tokenRes.ok) {
+                    const errText = await tokenRes.text().catch(() => '');
+                    throw new Error(`Reddit token endpoint returned HTTP ${tokenRes.status}: ${errText.slice(0, 200)}`);
+                }
+
+                const loid = tokenRes.headers.get('x-reddit-loid');
+                const session = tokenRes.headers.get('x-reddit-session');
+                const tokenData = await tokenRes.json();
+                if (!tokenData.access_token) {
+                    const errMsg = tokenData.error || 'Token response missing access_token';
+                    throw new Error(`Reddit API token acquisition failed: ${errMsg}`);
+                }
+
+                token = tokenData.access_token;
+                expiresInSec = tokenData.expires_in || 86400;
+
+                headers = {
+                    'User-Agent': REDDIT_MOBILE_USER_AGENT,
+                    'x-reddit-retry': 'algo=no-retries',
+                    'x-reddit-compression': '1',
+                    'x-reddit-qos': '12.345',
+                    'x-reddit-media-codecs': 'available-codecs=video/avc, video/hevc',
+                    'client-vendor-id': redditDeviceId,
+                    'X-Reddit-Device-Id': redditDeviceId
+                };
+                if (loid) headers['x-reddit-loid'] = loid;
+                if (session) headers['x-reddit-session'] = session;
             }
 
-            const tokenData = await tokenRes.json();
-            if (!tokenData.access_token) {
-                const errMsg = tokenData.error || 'Token response missing access_token';
-                throw new Error(`Reddit API token acquisition failed: ${errMsg}`);
-            }
-
-            cachedRedditToken = tokenData.access_token;
-            const expiresInSec = tokenData.expires_in || 3600;
+            cachedRedditAuth = { token, headers };
             tokenExpiresAt = Date.now() + (expiresInSec * 1000);
             log.info(`Reddit OAuth token acquired successfully (expires in ${expiresInSec}s)`);
-            return cachedRedditToken;
+            return cachedRedditAuth;
         } catch (err) {
             log.error('Failed to obtain Reddit OAuth token:', err.message);
             throw err;
@@ -475,25 +527,25 @@ app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
             }
 
             const apiRes = await paceRedditApiRequest(async () => {
-                let token = await getRedditToken();
+                let auth = await getRedditAuth();
                 let res = await fetch(apiUrl.toString(), {
                     headers: {
-                        'Authorization': `Bearer ${token}`,
-                        'User-Agent': REDDIT_USER_AGENT,
-                        'Accept': 'application/json'
+                        'Authorization': `Bearer ${auth.token}`,
+                        'Accept': 'application/json',
+                        ...auth.headers
                     },
                     signal: AbortSignal.timeout(8000)
                 });
 
-                // If token expired (401), force refresh and retry once
-                if (res.status === 401) {
-                    log.warn('Reddit API returned 401 Unauthorized. Refreshing OAuth token and retrying...');
-                    token = await getRedditToken(true);
+                // If token expired (401) or rejected (403), force refresh and retry once
+                if (res.status === 401 || res.status === 403) {
+                    log.warn(`Reddit API returned HTTP ${res.status}. Refreshing OAuth credentials and retrying...`);
+                    auth = await getRedditAuth(true);
                     res = await fetch(apiUrl.toString(), {
                         headers: {
-                            'Authorization': `Bearer ${token}`,
-                            'User-Agent': REDDIT_USER_AGENT,
-                            'Accept': 'application/json'
+                            'Authorization': `Bearer ${auth.token}`,
+                            'Accept': 'application/json',
+                            ...auth.headers
                         },
                         signal: AbortSignal.timeout(8000)
                     });
