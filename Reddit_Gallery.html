@@ -8,8 +8,6 @@
     <link rel="icon" type="image/png" href="/favicon.png">
     <link rel="shortcut icon" href="/favicon.ico">
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Add JSZip for zipping files -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <script>
         tailwind.config = {
             theme: {
@@ -341,18 +339,32 @@
     </div>
 
     <!-- Fullscreen Modal -->
-    <div id="modal" class="fixed inset-0 z-[100] bg-black/95 hidden flex items-center justify-center p-4 backdrop-blur-md opacity-0 transition-opacity duration-200" onclick="closeModal()">
+    <div id="modal" class="fixed inset-0 z-[100] bg-black/95 hidden flex items-center justify-center p-4 backdrop-blur-md opacity-0 transition-opacity duration-200 select-none" onclick="closeModal()">
         
-        <!-- Autoplay Controls -->
-        <button id="modal-autoplay-toggle" onclick="toggleAutoplayState(event)" class="absolute top-4 left-4 bg-purple-600 hover:bg-purple-500 text-white px-4 py-2 rounded-full font-bold z-[110] shadow-lg hidden transition-colors">
-            ⏸ Pause Autoplay
-        </button>
+        <!-- Autoplay Countdown Progress Bar -->
+        <div id="modal-autoplay-progress" class="hidden fixed top-0 left-0 right-0 h-1 bg-white/10 z-[120] pointer-events-none">
+            <div id="modal-autoplay-progress-bar" class="h-full bg-purple-500 w-0"></div>
+        </div>
 
-        <button class="absolute top-4 right-4 text-white hover:text-reddit text-4xl leading-none z-[110] drop-shadow-md">&times;</button>
+        <!-- Top Left Controls: Autoplay & Shuffle -->
+        <div class="absolute top-4 left-4 flex items-center gap-2 z-[110]" onclick="event.stopPropagation()">
+            <button id="modal-autoplay-toggle" onclick="toggleAutoplayState(event)" class="bg-purple-600 hover:bg-purple-500 text-white px-4 py-2 rounded-full font-bold shadow-lg hidden transition-colors text-sm">
+                ⏸ Pause Autoplay
+            </button>
+            <button id="modal-shuffle-toggle" onclick="toggleShuffle(event)" class="bg-gray-700/80 hover:bg-gray-600 text-gray-200 px-3 py-2 rounded-full font-bold shadow-lg transition-colors text-sm" title="Toggle Shuffle (R)">
+                🔀 Off
+            </button>
+        </div>
+
+        <!-- Top Right Controls: Keyboard Shortcuts & Close -->
+        <div class="absolute top-4 right-4 flex items-center gap-3 z-[110]" onclick="event.stopPropagation()">
+            <button id="modal-help-btn" onclick="toggleModalHelp(event)" class="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white font-bold text-sm flex items-center justify-center transition-colors" title="Keyboard Shortcuts (?)">?</button>
+            <button onclick="closeModal()" class="text-white hover:text-reddit text-4xl leading-none drop-shadow-md" title="Close (Esc)">&times;</button>
+        </div>
         
         <!-- Navigation Arrows for Galleries/Autoplay -->
-        <button id="modal-prev" onclick="modalPrev(event)" class="absolute left-4 top-1/2 -translate-y-1/2 text-white hover:text-reddit text-6xl leading-none z-[110] hidden drop-shadow-lg">&#10094;</button>
-        <button id="modal-next" onclick="modalNext(event)" class="absolute right-4 top-1/2 -translate-y-1/2 text-white hover:text-reddit text-6xl leading-none z-[110] hidden drop-shadow-lg">&#10095;</button>
+        <button id="modal-prev" onclick="modalPrev(event)" class="absolute left-4 top-1/2 -translate-y-1/2 text-white hover:text-reddit text-6xl leading-none z-[110] hidden drop-shadow-lg px-2">&#10094;</button>
+        <button id="modal-next" onclick="modalNext(event)" class="absolute right-4 top-1/2 -translate-y-1/2 text-white hover:text-reddit text-6xl leading-none z-[110] hidden drop-shadow-lg px-2">&#10095;</button>
 
         <!-- Loading Spinner for Modal -->
         <div id="modal-loading" class="absolute inset-0 flex items-center justify-center pointer-events-none hidden z-[105]">
@@ -360,14 +372,46 @@
         </div>
 
         <!-- Image Container -->
-        <img id="modal-img" class="max-h-[90vh] max-w-full rounded shadow-2xl object-contain transform transition-transform duration-200 scale-95 hidden" src="" alt="">
+        <img id="modal-img" onclick="event.stopPropagation()" class="max-h-[82vh] max-w-full rounded shadow-2xl object-contain transform transition-transform duration-200 scale-95 hidden cursor-zoom-in" src="" alt="">
         <!-- Video Container -->
-        <video id="modal-video" class="max-h-[90vh] max-w-full rounded shadow-2xl object-contain transform transition-transform duration-200 scale-95 hidden" controls loop playsinline></video>
+        <video id="modal-video" onclick="event.stopPropagation()" class="max-h-[82vh] max-w-full rounded shadow-2xl object-contain transform transition-transform duration-200 scale-95 hidden" controls loop playsinline></video>
+        <!-- Paired Audio Track for Reddit DASH Videos -->
+        <audio id="modal-audio" preload="auto" class="hidden"></audio>
         
-        <div id="modal-caption" class="absolute bottom-6 left-0 right-0 text-center text-white px-4 font-medium drop-shadow-md bg-black/50 py-2 backdrop-blur-sm pointer-events-none flex flex-col gap-1"></div>
+        <div id="modal-caption" onclick="event.stopPropagation()" class="absolute bottom-4 left-1/2 -translate-x-1/2 max-w-3xl w-[calc(100%-2rem)] text-center text-white px-4 py-2.5 rounded-xl font-medium drop-shadow-md bg-black/75 backdrop-blur-md border border-white/10 flex flex-col gap-1.5 z-[110]"></div>
+
+        <!-- Keyboard Shortcuts Help Overlay -->
+        <div id="modal-shortcuts-help" onclick="toggleModalHelp(event)" class="hidden fixed inset-0 z-[130] bg-black/75 flex items-center justify-center p-4">
+            <div onclick="event.stopPropagation()" class="bg-card border border-gray-700 rounded-xl p-5 max-w-sm w-full shadow-2xl text-left text-sm">
+                <div class="flex justify-between items-center mb-3 pb-2 border-b border-gray-700">
+                    <h3 class="font-bold text-white text-base">Lightbox Shortcuts</h3>
+                    <button onclick="toggleModalHelp(event)" class="text-gray-400 hover:text-white text-xl leading-none">&times;</button>
+                </div>
+                <div class="grid grid-cols-2 gap-y-2 gap-x-4 text-xs text-gray-300">
+                    <div><kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">←</kbd> / <kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">→</kbd></div><div>Prev / Next</div>
+                    <div><kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">Space</kbd></div><div>Play/Pause or Autoplay</div>
+                    <div><kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">F</kbd></div><div>Toggle Favorite</div>
+                    <div><kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">S</kbd></div><div>Select for ZIP</div>
+                    <div><kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">D</kbd></div><div>Download Current</div>
+                    <div><kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">M</kbd></div><div>Mute / Unmute Video</div>
+                    <div><kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">R</kbd></div><div>Toggle Shuffle</div>
+                    <div><kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">?</kbd> / <kbd class="px-1.5 py-0.5 bg-dark rounded border border-gray-600 text-white">Esc</kbd></div><div>Help / Close</div>
+                </div>
+                <p class="mt-3 pt-2 border-t border-gray-700 text-[11px] text-gray-400">Touch: swipe left/right to navigate, swipe down to close, double-tap or pinch to zoom.</p>
+            </div>
+        </div>
     </div>
 
     <script>
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         // Client-to-Server Error Reporting
         const lastReportedErrors = new Map();
         function reportErrorToServer(message, details = {}, level = 'error') {
@@ -563,7 +607,7 @@
             // If it's one of our allowed hosts, route it through our local proxy!
             const allowedHosts = [
                 'reddit.com', 'redditmedia.com', 'redd.it',
-                'redgifs.com', 'media.redgifs.com', 'v3.redgifs.com', 'thumbs2.redgifs.com',
+                'redgifs.com', 'media.redgifs.com', 'v3.redgifs.com', 'thumbs2.redgifs.com', 'i.redgifs.com',
                 'imgur.com', 'i.imgur.com'
             ];
             try {
@@ -855,23 +899,73 @@
             favLabel.textContent = `Favorites (${favorites.length})`;
         }
 
+        function findFavoriteIndexBySrc(src) {
+            if (!src) return -1;
+            return favorites.findIndex(f =>
+                f.src === src || (Array.isArray(f.mediaItems) && f.mediaItems.some(m => m && m.src === src))
+            );
+        }
+
+        function getCardMediaForModalItem(item) {
+            if (!item) return [];
+            if (item.cardId) {
+                const card = document.getElementById(`card-${item.cardId}`);
+                if (card && card.dataset.media) {
+                    try {
+                        const parsed = JSON.parse(card.dataset.media);
+                        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                    } catch (e) {}
+                }
+            }
+            return [item];
+        }
+
+        function downloadSingleMedia(item, event) {
+            if (event) event.stopPropagation();
+            if (!item || !item.src) return;
+            const cleanTitle = (item.title || '').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+            const rawLeaf = (item.src.split('/').pop().split('?')[0].split('#')[0]) || 'media';
+            const extMatch = rawLeaf.match(/\.(jpg|jpeg|png|gif|webp|mp4|webm)$/i);
+            const ext = extMatch ? extMatch[0].toLowerCase() : (item.type === 'video' ? '.mp4' : '.jpg');
+            const filename = cleanTitle ? `${cleanTitle}${ext}` : rawLeaf;
+            const isProxied = getProxiedImageUrl(item.src).startsWith('/api/proxy');
+            const downloadUrl = isProxied
+                ? `/api/proxy?url=${encodeURIComponent(item.src)}&download=1&filename=${encodeURIComponent(filename)}`
+                : item.src;
+
+            const a = document.createElement('a');
+            a.href = downloadUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        }
+
         function toggleFavorite(mediaItemsArr, fullTitle, author, subreddit, cardId, event) {
             if (event) event.stopPropagation();
-            
+            if (!Array.isArray(mediaItemsArr) || mediaItemsArr.length === 0) return;
+
             const firstSrc = mediaItemsArr[0].src;
-            
-            const existingIdx = favorites.findIndex(f => 
-                (f.mediaItems && f.mediaItems[0].src === firstSrc) || f.src === firstSrc
-            );
-            
+            let existingIdx = findFavoriteIndexBySrc(firstSrc);
+            if (existingIdx === -1) {
+                for (const m of mediaItemsArr) {
+                    const idx = findFavoriteIndexBySrc(m.src);
+                    if (idx !== -1) {
+                        existingIdx = idx;
+                        break;
+                    }
+                }
+            }
+
             const isAdding = existingIdx === -1;
-            
+
             if (!isAdding) {
                 favorites.splice(existingIdx, 1);
-                
-                if (isShowingFavorites && cardId && cardId !== 'modal') {
-                    const card = document.getElementById(`card-${cardId}`);
-                    if (card && card.dataset.coverSrc === firstSrc) {
+
+                const targetCardId = (cardId && cardId !== 'modal') ? cardId : (modalItems[modalIndex] && modalItems[modalIndex].cardId);
+                if (isShowingFavorites && targetCardId) {
+                    const card = document.getElementById(`card-${targetCardId}`);
+                    if (card) {
                         card.style.opacity = '0';
                         setTimeout(() => card.remove(), 300);
                     }
@@ -881,23 +975,24 @@
                     mediaItems: mediaItemsArr,
                     title: fullTitle,
                     author: author,
-                    subreddit: subreddit
+                    subreddit: subreddit,
+                    permalink: (mediaItemsArr[0] && mediaItemsArr[0].permalink) || ''
                 });
             }
-            
-            if (cardId && cardId !== 'modal') {
-                const card = document.getElementById(`card-${cardId}`);
-                if (card && card.dataset.coverSrc === firstSrc) {
-                    const btn = document.getElementById(`fav-btn-${cardId}`);
-                    if (btn) btn.innerHTML = isAdding ? '❤️' : '🤍';
-                }
+
+            const syncCardId = (cardId && cardId !== 'modal') ? cardId : (modalItems[modalIndex] && modalItems[modalIndex].cardId);
+            if (syncCardId) {
+                const btn = document.getElementById(`fav-btn-${syncCardId}`);
+                if (btn) btn.innerHTML = isAdding ? '❤️' : '🤍';
             }
-            
+
             const modalBtn = document.getElementById('fav-btn-modal');
-            if (modalBtn && modalItems.length > 0 && modalItems[modalIndex] && modalItems[modalIndex].src === firstSrc) {
+            const activeModalItem = modalItems.length > 0 ? modalItems[modalIndex] : null;
+            if (modalBtn && activeModalItem && mediaItemsArr.some(m => m && m.src === activeModalItem.src)) {
                 modalBtn.innerHTML = isAdding ? '❤️' : '🤍';
+                modalBtn.title = isAdding ? 'Remove Favorite (F)' : 'Add to Favorites (F)';
             }
-            
+
             saveSettingsToServer();
             updateFavCount();
         }
@@ -922,7 +1017,7 @@
             statusMsg.classList.add('hidden');
 
             [...favorites].reverse().forEach(fav => {
-                const fakePostData = { author: fav.author, subreddit: fav.subreddit, title: fav.title };
+                const fakePostData = { author: fav.author, subreddit: fav.subreddit, title: fav.title, permalink: fav.permalink || '' };
                 const mediaItemsToUse = fav.mediaItems || [{ src: fav.src, thumb: fav.thumb, type: fav.type }];
                 
                 createCard(fakePostData, mediaItemsToUse, fav.title);
@@ -1001,10 +1096,19 @@
             blockedUsers.forEach(user => {
                 const chip = document.createElement('div');
                 chip.className = 'px-2 py-1 flex justify-between items-center rounded text-xs bg-red-900/30 border border-red-900/50 text-red-300';
-                chip.innerHTML = `
-                    <span class="truncate pr-4">u/${user}</span>
-                    <span onclick="unblockUser('${user}')" class="cursor-pointer hover:text-white font-bold p-1">&times;</span>
-                `;
+
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'truncate pr-4';
+                nameSpan.textContent = `u/${user}`;
+
+                const removeSpan = document.createElement('span');
+                removeSpan.className = 'cursor-pointer hover:text-white font-bold p-1';
+                removeSpan.innerHTML = '&times;';
+                removeSpan.title = `Unblock u/${user}`;
+                removeSpan.addEventListener('click', () => unblockUser(user));
+
+                chip.appendChild(nameSpan);
+                chip.appendChild(removeSpan);
                 blockedList.appendChild(chip);
             });
         }
@@ -1641,6 +1745,19 @@
             }
         }
 
+        function getRedditAudioCandidates(videoUrl) {
+            if (!videoUrl || typeof videoUrl !== 'string' || !videoUrl.includes('v.redd.it/')) return [];
+            const baseMatch = videoUrl.match(/^(https?:\/\/v\.redd\.it\/[^/?#]+)/i);
+            if (!baseMatch) return [];
+            const base = baseMatch[1];
+            return [
+                `${base}/DASH_AUDIO_128.mp4`,
+                `${base}/DASH_AUDIO_64.mp4`,
+                `${base}/DASH_audio.mp4`,
+                `${base}/audio`
+            ];
+        }
+
         function isMediaVideo(src, meta) {
             if (!src) return false;
             if (meta && (meta.e === 'RedditVideo' || meta.e === 'Video' || meta.hlsUrl || meta.dashUrl)) return true;
@@ -1707,7 +1824,8 @@
                         if (itemType === 'video' && (src.includes('v.redd.it') || meta.e === 'RedditVideo')) {
                             let fallbackSrc = `https://v.redd.it/${mediaId}/DASH_720.mp4`;
                             let fallbackSrc2 = `https://v.redd.it/${mediaId}/DASH_480.mp4`;
-                            mediaItems.push({ type: itemType, src, fallbackSrc, fallbackSrc2, thumb });
+                            const audioSources = getRedditAudioCandidates(src);
+                            mediaItems.push({ type: itemType, src, fallbackSrc, fallbackSrc2, thumb, audioSources });
                         } else {
                             mediaItems.push({ type: itemType, src, thumb });
                         }
@@ -1723,12 +1841,16 @@
             if (data.is_video && data.media && data.media.reddit_video) {
                 let fUrl = data.media.reddit_video.fallback_url.replace(/&amp;/g, '&');
                 let fUrlHD = fUrl.includes('480') ? fUrl.replace('480', '1080') : null;
+                const hasAudio = data.media.reddit_video.has_audio !== false;
+                const primaryVideo = fUrlHD || fUrl;
+                const audioSources = hasAudio ? getRedditAudioCandidates(primaryVideo) : [];
                 
                 mediaItems.push({ 
                     type: 'video', 
-                    src: fUrlHD || fUrl, 
+                    src: primaryVideo, 
                     fallbackSrc: fUrl, 
-                    thumb 
+                    thumb,
+                    audioSources
                 });
                 return mediaItems;
             } 
@@ -1851,11 +1973,13 @@
                 src2: m.src2,
                 fallbackSrc: m.fallbackSrc,
                 fallbackSrc2: m.fallbackSrc2,
+                audioSources: m.audioSources || [],
                 thumb: m.thumb,
                 type: m.type,
                 title: customTitle,
                 author: data.author,
                 subreddit: data.subreddit,
+                permalink: data.permalink || '',
                 cardId: cardId
             }));
             card.dataset.media = JSON.stringify(mediaWithMeta);
@@ -2007,7 +2131,7 @@
             };
 
             const favBtn = document.createElement('button');
-            const isFav = favorites.some(f => (f.mediaItems && f.mediaItems[0].src === firstMedia.src) || f.src === firstMedia.src);
+            const isFav = findFavoriteIndexBySrc(firstMedia.src) !== -1;
             favBtn.id = `fav-btn-${cardId}`;
             favBtn.innerHTML = isFav ? '❤️' : '🤍'; 
             favBtn.className = 'text-xs transition-colors z-20 p-1 rounded hover:bg-white/10 ml-1';
@@ -2122,6 +2246,7 @@
         const modal = document.getElementById('modal');
         const modalImg = document.getElementById('modal-img');
         const modalVideo = document.getElementById('modal-video');
+        const modalAudio = document.getElementById('modal-audio');
         const modalCaption = document.getElementById('modal-caption');
         const modalLoading = document.getElementById('modal-loading');
 
@@ -2129,17 +2254,392 @@
         let modalIndex = 0;
         let modalCurrentTitle = '';
         let modalCardId = null;
+        let modalAudioLoadGen = 0;
+        let modalZoom = 1;
+        let isShuffleEnabled = false;
+        let shuffleOrder = [];
+        let shufflePos = 0;
+        let isModalFetchingMore = false;
+
+        function applyModalZoom(scale) {
+            modalZoom = Math.min(4, Math.max(1, scale));
+            if (modalZoom <= 1.02) {
+                modalZoom = 1;
+                modalImg.style.transform = '';
+                modalImg.classList.remove('cursor-zoom-out');
+                modalImg.classList.add('cursor-zoom-in');
+            } else {
+                modalImg.style.transform = `scale(${modalZoom.toFixed(2)})`;
+                modalImg.classList.remove('cursor-zoom-in');
+                modalImg.classList.add('cursor-zoom-out');
+            }
+        }
+
+        function stopModalAudio() {
+            modalAudioLoadGen++;
+            if (!modalAudio) return;
+            try { modalAudio.pause(); } catch (e) {}
+            modalAudio.oncanplay = null;
+            modalAudio.onerror = null;
+            modalAudio.removeAttribute('src');
+            try { modalAudio.load(); } catch (e) {}
+        }
+
+        function loadModalAudio(audioSources) {
+            stopModalAudio();
+            if (!modalAudio || !Array.isArray(audioSources) || audioSources.length === 0) return;
+            const gen = modalAudioLoadGen;
+            const proxiedSources = audioSources
+                .filter(Boolean)
+                .map(u => getProxiedImageUrl(u))
+                .filter((v, i, a) => v && a.indexOf(v) === i);
+
+            let idx = 0;
+            function tryNextAudio() {
+                if (gen !== modalAudioLoadGen) return;
+                if (idx >= proxiedSources.length) {
+                    modalAudio.removeAttribute('src');
+                    return;
+                }
+                const srcUrl = proxiedSources[idx++];
+                modalAudio.oncanplay = () => {
+                    if (gen !== modalAudioLoadGen) return;
+                    modalAudio.oncanplay = null;
+                    modalAudio.muted = modalVideo.muted;
+                    modalAudio.volume = modalVideo.volume;
+                    modalAudio.playbackRate = modalVideo.playbackRate;
+                    try {
+                        if (Number.isFinite(modalVideo.currentTime)) {
+                            modalAudio.currentTime = modalVideo.currentTime;
+                        }
+                    } catch (e) {}
+                    if (!modalVideo.paused && !modalVideo.muted) {
+                        modalAudio.play().catch(() => {});
+                    }
+                };
+                modalAudio.onerror = () => {
+                    if (gen !== modalAudioLoadGen) return;
+                    tryNextAudio();
+                };
+                modalAudio.loop = true;
+                modalAudio.src = srcUrl;
+                modalAudio.load();
+            }
+            tryNextAudio();
+        }
+
+        modalVideo.addEventListener('play', () => {
+            if (!modalAudio || !modalAudio.getAttribute('src') || modalVideo.muted) return;
+            if (Math.abs(modalAudio.currentTime - modalVideo.currentTime) > 0.25) {
+                try { modalAudio.currentTime = modalVideo.currentTime; } catch (e) {}
+            }
+            modalAudio.play().catch(() => {});
+        });
+        modalVideo.addEventListener('pause', () => {
+            if (modalAudio && !modalAudio.paused) modalAudio.pause();
+        });
+        modalVideo.addEventListener('seeking', () => {
+            if (!modalAudio || !modalAudio.getAttribute('src')) return;
+            if (Math.abs(modalAudio.currentTime - modalVideo.currentTime) > 0.15) {
+                try { modalAudio.currentTime = modalVideo.currentTime; } catch (e) {}
+            }
+        });
+        modalVideo.addEventListener('seeked', () => {
+            if (!modalAudio || !modalAudio.getAttribute('src')) return;
+            try { modalAudio.currentTime = modalVideo.currentTime; } catch (e) {}
+            if (!modalVideo.paused && !modalVideo.muted) {
+                modalAudio.play().catch(() => {});
+            }
+        });
+        modalVideo.addEventListener('volumechange', () => {
+            if (modalAudio) {
+                modalAudio.muted = modalVideo.muted;
+                modalAudio.volume = modalVideo.volume;
+                if (modalVideo.muted) modalAudio.pause();
+                else if (!modalVideo.paused && modalAudio.getAttribute('src')) modalAudio.play().catch(() => {});
+            }
+            updateModalMuteButton();
+        });
+        modalVideo.addEventListener('ratechange', () => {
+            if (modalAudio) modalAudio.playbackRate = modalVideo.playbackRate;
+        });
+        modalVideo.addEventListener('timeupdate', () => {
+            if (!modalAudio || !modalAudio.getAttribute('src') || modalAudio.paused || modalVideo.muted) return;
+            const diff = Math.abs(modalAudio.currentTime - modalVideo.currentTime);
+            if (diff > 0.35 && Number.isFinite(modalVideo.currentTime)) {
+                try { modalAudio.currentTime = modalVideo.currentTime; } catch (e) {}
+            }
+        });
+
+        function startAutoplayProgress(durationMs) {
+            const container = document.getElementById('modal-autoplay-progress');
+            const bar = document.getElementById('modal-autoplay-progress-bar');
+            if (!container || !bar || !isAutoplaying) return;
+            container.classList.remove('hidden');
+            bar.style.transition = 'none';
+            bar.style.width = '0%';
+            void bar.offsetWidth;
+            bar.style.transition = `width ${Math.max(100, durationMs)}ms linear`;
+            bar.style.width = '100%';
+        }
+
+        function stopAutoplayProgress() {
+            const container = document.getElementById('modal-autoplay-progress');
+            const bar = document.getElementById('modal-autoplay-progress-bar');
+            if (bar) {
+                bar.style.transition = 'none';
+                bar.style.width = '0%';
+            }
+            if (container) container.classList.add('hidden');
+        }
+
+        function scheduleAutoplayAdvance(waitMs) {
+            if (autoplayTimer) clearTimeout(autoplayTimer);
+            if (!isAutoplaying) return;
+            startAutoplayProgress(waitMs);
+            autoplayTimer = setTimeout(() => {
+                modalNext();
+            }, waitMs);
+        }
+
+        function shuffleArrayInPlace(arr) {
+            for (let i = arr.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [arr[i], arr[j]] = [arr[j], arr[i]];
+            }
+            return arr;
+        }
+
+        function buildShuffleOrder(startIndex) {
+            const others = [];
+            for (let i = 0; i < modalItems.length; i++) {
+                if (i !== startIndex) others.push(i);
+            }
+            shuffleArrayInPlace(others);
+            shuffleOrder = [startIndex, ...others];
+            shufflePos = 0;
+        }
+
+        function updateShuffleButtonUI() {
+            const btn = document.getElementById('modal-shuffle-toggle');
+            if (!btn) return;
+            if (isShuffleEnabled) {
+                btn.textContent = '🔀 On';
+                btn.className = 'bg-reddit hover:bg-red-600 text-white px-3 py-2 rounded-full font-bold shadow-lg transition-colors text-sm';
+            } else {
+                btn.textContent = '🔀 Off';
+                btn.className = 'bg-gray-700/80 hover:bg-gray-600 text-gray-200 px-3 py-2 rounded-full font-bold shadow-lg transition-colors text-sm';
+            }
+        }
+
+        function toggleShuffle(e) {
+            if (e) e.stopPropagation();
+            isShuffleEnabled = !isShuffleEnabled;
+            if (isShuffleEnabled && modalItems.length > 0) {
+                buildShuffleOrder(modalIndex);
+            } else {
+                shuffleOrder = [];
+                shufflePos = 0;
+            }
+            updateShuffleButtonUI();
+        }
+
+        function getNextModalIndex() {
+            if (modalItems.length <= 1) return modalIndex;
+            if (isShuffleEnabled && shuffleOrder.length === modalItems.length) {
+                return shuffleOrder[(shufflePos + 1) % shuffleOrder.length];
+            }
+            return (modalIndex + 1) % modalItems.length;
+        }
+
+        function getPrevModalIndex() {
+            if (modalItems.length <= 1) return modalIndex;
+            if (isShuffleEnabled && shuffleOrder.length === modalItems.length) {
+                return shuffleOrder[(shufflePos - 1 + shuffleOrder.length) % shuffleOrder.length];
+            }
+            return (modalIndex - 1 + modalItems.length) % modalItems.length;
+        }
+
+        async function maybeLoadMoreForModal() {
+            if (isShowingFavorites || isModalFetchingMore || !isSettingsLoaded) return;
+            const remaining = (isShuffleEnabled && shuffleOrder.length === modalItems.length)
+                ? (shuffleOrder.length - 1 - shufflePos)
+                : (modalItems.length - 1 - modalIndex);
+            if (remaining > 3) return;
+
+            const activeItems = subreddits.filter(s => s.active);
+            const hasMore = activeItems.some(s => cursors[s.name] !== null);
+            if (!hasMore) return;
+
+            const prevCardCount = document.querySelectorAll('.card').length;
+            isModalFetchingMore = true;
+            try {
+                await fetchImages();
+                const allCards = Array.from(document.querySelectorAll('.card'));
+                const newCards = allCards.slice(prevCardCount);
+                if (newCards.length > 0 && !modal.classList.contains('hidden')) {
+                    const startNewIdx = modalItems.length;
+                    let addedMedia = [];
+                    newCards.forEach(c => {
+                        try {
+                            const items = JSON.parse(c.dataset.media || '[]');
+                            addedMedia = addedMedia.concat(items);
+                        } catch (e) {}
+                    });
+                    if (addedMedia.length > 0) {
+                        modalItems = modalItems.concat(addedMedia);
+                        if (isShuffleEnabled) {
+                            const newIndices = [];
+                            for (let i = startNewIdx; i < modalItems.length; i++) newIndices.push(i);
+                            const visited = shuffleOrder.slice(0, shufflePos + 1);
+                            const unvisited = shuffleOrder.slice(shufflePos + 1).concat(newIndices);
+                            shuffleArrayInPlace(unvisited);
+                            shuffleOrder = visited.concat(unvisited);
+                        }
+                        document.getElementById('modal-prev').classList.toggle('hidden', modalItems.length <= 1);
+                        document.getElementById('modal-next').classList.toggle('hidden', modalItems.length <= 1);
+                    }
+                }
+            } finally {
+                isModalFetchingMore = false;
+            }
+        }
+
+        function startAutoplay() {
+            const cards = document.querySelectorAll('.card');
+            if (cards.length === 0) {
+                alert("No media loaded to autoplay.");
+                return;
+            }
+
+            let allMedia = [];
+            cards.forEach(card => {
+                try {
+                    const items = JSON.parse(card.dataset.media || '[]');
+                    allMedia = allMedia.concat(items);
+                } catch(e) {}
+            });
+
+            if (allMedia.length === 0) return;
+
+            isAutoplaying = true;
+            const startIdx = isShuffleEnabled ? Math.floor(Math.random() * allMedia.length) : 0;
+            openModal(allMedia, "", startIdx); 
+
+            const toggleBtn = document.getElementById('modal-autoplay-toggle');
+            toggleBtn.classList.remove('hidden');
+            toggleBtn.innerHTML = '⏸ Pause Autoplay';
+            toggleBtn.classList.remove('bg-gray-600', 'hover:bg-gray-500');
+            toggleBtn.classList.add('bg-purple-600', 'hover:bg-purple-500');
+        }
+
+        function toggleAutoplayState(e) {
+            if(e) e.stopPropagation();
+            const toggleBtn = document.getElementById('modal-autoplay-toggle');
+            
+            if (isAutoplaying) {
+                isAutoplaying = false;
+                if (autoplayTimer) clearTimeout(autoplayTimer);
+                stopAutoplayProgress();
+                toggleBtn.innerHTML = '▶ Resume Autoplay';
+                toggleBtn.classList.remove('bg-purple-600', 'hover:bg-purple-500');
+                toggleBtn.classList.add('bg-gray-600', 'hover:bg-gray-500');
+            } else {
+                isAutoplaying = true;
+                const modalVid = document.getElementById('modal-video');
+                if (!modalVid.classList.contains('hidden')) {
+                    const defaultTimerSecs = parseFloat(document.getElementById('autoplay-timer').value) || 10;
+                    const vidDuration = (isNaN(modalVid.duration) || !isFinite(modalVid.duration)) ? 0 : modalVid.duration;
+                    const waitTime = Math.max(defaultTimerSecs * 1000, vidDuration * 1000);
+                    scheduleAutoplayAdvance(waitTime);
+                } else {
+                    resetAutoplayTimer();
+                }
+                toggleBtn.innerHTML = '⏸ Pause Autoplay';
+                toggleBtn.classList.remove('bg-gray-600', 'hover:bg-gray-500');
+                toggleBtn.classList.add('bg-purple-600', 'hover:bg-purple-500');
+            }
+        }
+
+        function resetAutoplayTimer() {
+            if (autoplayTimer) clearTimeout(autoplayTimer);
+            if (!isAutoplaying) {
+                stopAutoplayProgress();
+                return;
+            }
+            const timerSecs = parseFloat(document.getElementById('autoplay-timer').value) || 10;
+            scheduleAutoplayAdvance(timerSecs * 1000);
+        }
+
+        function stopAutoplay() {
+            isAutoplaying = false;
+            if (autoplayTimer) clearTimeout(autoplayTimer);
+            stopAutoplayProgress();
+            const toggleBtn = document.getElementById('modal-autoplay-toggle');
+            if (toggleBtn) {
+                toggleBtn.innerHTML = '▶ Start Autoplay';
+                toggleBtn.classList.remove('bg-purple-600', 'hover:bg-purple-500');
+                toggleBtn.classList.add('bg-gray-600', 'hover:bg-gray-500');
+            }
+        }
+
+        function toggleModalHelp(e) {
+            if (e) e.stopPropagation();
+            const helpOverlay = document.getElementById('modal-shortcuts-help');
+            if (helpOverlay) helpOverlay.classList.toggle('hidden');
+        }
+
+        function updateModalMuteButton() {
+            const muteBtn = document.getElementById('mute-btn-modal');
+            if (!muteBtn) return;
+            const muted = modalVideo.muted;
+            muteBtn.textContent = muted ? '🔇' : '🔊';
+            muteBtn.title = muted ? 'Unmute (M)' : 'Mute (M)';
+        }
+
+        function toggleModalMute(e) {
+            if (e) e.stopPropagation();
+            if (modalVideo.classList.contains('hidden')) return;
+            modalVideo.muted = !modalVideo.muted;
+        }
+
+        function toggleModalSelection(e) {
+            if (e) e.stopPropagation();
+            const item = modalItems[modalIndex];
+            if (!item) return;
+            if (item.cardId && document.getElementById(`card-${item.cardId}`)) {
+                toggleSelection(item.cardId, e);
+            } else {
+                if (selectedImages.has(item.src)) selectedImages.delete(item.src);
+                else selectedImages.add(item.src);
+                updateDownloadUI();
+            }
+            const selBtn = document.getElementById('select-btn-modal');
+            if (selBtn) {
+                const isSel = selectedImages.has(item.src);
+                selBtn.textContent = isSel ? '☑️' : '⬜';
+                selBtn.title = isSel ? 'Deselect for ZIP (S)' : 'Select for ZIP (S)';
+            }
+        }
 
         function openModal(items, title, startIndex = 0, sourceCardId = null) {
             modalItems = items;
             modalCurrentTitle = title;
             modalIndex = startIndex;
             modalCardId = sourceCardId;
-            
+            applyModalZoom(1);
+
+            if (isShuffleEnabled && modalItems.length > 0) {
+                buildShuffleOrder(modalIndex);
+            } else {
+                shuffleOrder = [];
+                shufflePos = 0;
+            }
+            updateShuffleButtonUI();
+
             document.getElementById('modal-prev').classList.toggle('hidden', modalItems.length <= 1);
             document.getElementById('modal-next').classList.toggle('hidden', modalItems.length <= 1);
             
-            // Ensure autoplay toggle button is shown and correctly styled
             const toggleBtn = document.getElementById('modal-autoplay-toggle');
             if (toggleBtn) {
                 toggleBtn.classList.remove('hidden');
@@ -2165,26 +2665,69 @@
 
         function updateModalContent() {
             const item = modalItems[modalIndex];
-            
-            let displayTitle = item.title || modalCurrentTitle;
+            if (!item) return;
+
+            applyModalZoom(1);
+            stopModalAudio();
+            if (isAutoplaying) maybeLoadMoreForModal();
+
+            let displayTitle = item.title || modalCurrentTitle || '';
             const captionText = modalItems.length > 1 ? `${displayTitle} (${modalIndex + 1}/${modalItems.length})` : displayTitle;
-            
-            const isFav = favorites.some(f => (f.mediaItems && f.mediaItems[0].src === item.src) || f.src === item.src);
-            const safeTitle = displayTitle.replace(/'/g, "\\'");
-            const favAuth = item.author || '';
-            const favSub = item.subreddit || '';
+            const isFav = findFavoriteIndexBySrc(item.src) !== -1;
+            const isSelected = selectedImages.has(item.src);
+            const renderAsVideo = item.type ? item.type === 'video' : isMediaVideo(item.src, null);
+
+            const metaParts = [];
+            if (item.author) metaParts.push(`u/${escapeHtml(item.author)}`);
+            if (item.subreddit) metaParts.push(`r/${escapeHtml(item.subreddit)}`);
+            const metaLine = metaParts.join(' · ');
+
+            let redditLinkHtml = '';
+            if (item.permalink && typeof item.permalink === 'string' && item.permalink.startsWith('/')) {
+                const safeUrl = `https://www.reddit.com${escapeHtml(item.permalink)}`;
+                redditLinkHtml = `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="text-xs px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-gray-200 transition-colors" title="Open on Reddit">🔗 Reddit</a>`;
+            }
 
             modalCaption.innerHTML = `
-                <div class="flex justify-center items-center gap-2">
-                    <span>${captionText}</span>
-                    <button id="fav-btn-modal" class="hover:scale-125 transition-transform text-xl px-2">
-                        ${isFav ? '❤️' : '🤍'}
-                    </button>
+                <div class="flex flex-col items-center gap-1.5">
+                    <span class="text-sm font-medium line-clamp-2">${escapeHtml(captionText)}</span>
+                    <div class="flex flex-wrap justify-center items-center gap-2 text-xs text-gray-300">
+                        ${metaLine ? `<span class="text-gray-400 mr-1">${metaLine}</span>` : ''}
+                        <button id="fav-btn-modal" class="hover:scale-125 transition-transform text-base px-1.5 py-0.5 rounded hover:bg-white/10" title="${isFav ? 'Remove Favorite (F)' : 'Add to Favorites (F)'}">
+                            ${isFav ? '❤️' : '🤍'}
+                        </button>
+                        <button id="select-btn-modal" class="hover:scale-110 transition-transform text-sm px-1.5 py-0.5 rounded hover:bg-white/10" title="${isSelected ? 'Deselect for ZIP (S)' : 'Select for ZIP (S)'}">
+                            ${isSelected ? '☑️' : '⬜'}
+                        </button>
+                        <button id="download-btn-modal" class="text-xs px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-white transition-colors" title="Download Current (D)">
+                            ⬇️ Save
+                        </button>
+                        ${renderAsVideo ? `<button id="mute-btn-modal" class="text-sm px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 transition-colors" title="${modalVideo.muted ? 'Unmute (M)' : 'Mute (M)'}">${modalVideo.muted ? '🔇' : '🔊'}</button>` : ''}
+                        ${redditLinkHtml}
+                    </div>
                 </div>
             `;
-            
-            const renderAsVideo = item.type ? item.type === 'video' : isMediaVideo(item.src, null);
-            
+
+            const favBtnModal = document.getElementById('fav-btn-modal');
+            if (favBtnModal) {
+                favBtnModal.addEventListener('click', (e) => {
+                    const cardMedia = getCardMediaForModalItem(item);
+                    toggleFavorite(cardMedia, displayTitle, item.author || '', item.subreddit || '', 'modal', e);
+                });
+            }
+            const selectBtnModal = document.getElementById('select-btn-modal');
+            if (selectBtnModal) {
+                selectBtnModal.addEventListener('click', (e) => toggleModalSelection(e));
+            }
+            const downloadBtnModal = document.getElementById('download-btn-modal');
+            if (downloadBtnModal) {
+                downloadBtnModal.addEventListener('click', (e) => downloadSingleMedia(item, e));
+            }
+            const muteBtnModal = document.getElementById('mute-btn-modal');
+            if (muteBtnModal) {
+                muteBtnModal.addEventListener('click', (e) => toggleModalMute(e));
+            }
+
             if (renderAsVideo) {
                 modalImg.classList.add('hidden');
                 modalLoading.classList.add('hidden');
@@ -2214,6 +2757,13 @@
                 }
                 sources = sources.filter((v, i, a) => v && a.indexOf(v) === i);
 
+                const audioList = (Array.isArray(item.audioSources) && item.audioSources.length > 0)
+                    ? item.audioSources
+                    : getRedditAudioCandidates(item.src);
+                if (audioList.length > 0) {
+                    loadModalAudio(audioList);
+                }
+
                 let currentVideoSrcIdx = 0;
 
                 function tryNextVideoSource() {
@@ -2224,16 +2774,16 @@
                         console.log(`Trying modal video source: ${sUrl}`);
                         modalVideo.src = sUrl;
                         modalVideo.load();
-                        modalVideo.play().catch(e => console.log("Autoplay prevented or video play deferred"));
+                        modalVideo.play().catch(() => console.log("Autoplay prevented or video play deferred"));
                     } else {
                         console.error("All video sources failed in modal");
+                        stopModalAudio();
                         modalVideo.classList.add('hidden');
                         modalImg.classList.remove('hidden');
                         modalImg.src = 'https://placehold.co/600x400/272729/D7DADC?text=Video+Load+Failed';
                         if (isAutoplaying) {
                             const defaultTimerSecs = parseFloat(document.getElementById('autoplay-timer').value) || 10;
-                            if (autoplayTimer) clearTimeout(autoplayTimer);
-                            autoplayTimer = setTimeout(() => modalNext(), defaultTimerSecs * 1000);
+                            scheduleAutoplayAdvance(defaultTimerSecs * 1000);
                         }
                     }
                 }
@@ -2248,11 +2798,7 @@
                         const defaultTimerSecs = parseFloat(document.getElementById('autoplay-timer').value) || 10;
                         const vidDuration = (isNaN(modalVideo.duration) || !isFinite(modalVideo.duration)) ? 0 : modalVideo.duration;
                         const waitTime = Math.max(defaultTimerSecs * 1000, vidDuration * 1000);
-                        
-                        if (autoplayTimer) clearTimeout(autoplayTimer);
-                        autoplayTimer = setTimeout(() => {
-                            modalNext();
-                        }, waitTime);
+                        scheduleAutoplayAdvance(waitTime);
                     }
                 };
 
@@ -2308,14 +2854,14 @@
             }
 
             if (modalItems.length > 1) {
-                const nextItem = modalItems[(modalIndex + 1) % modalItems.length];
-                const prevItem = modalItems[(modalIndex - 1 + modalItems.length) % modalItems.length];
+                const nextItem = modalItems[getNextModalIndex()];
+                const prevItem = modalItems[getPrevModalIndex()];
                 
-                if (nextItem.type === 'image') {
+                if (nextItem && nextItem.type === 'image') {
                     const preloadNext = new Image();
                     preloadNext.src = getProxiedImageUrl(nextItem.src);
                 }
-                if (prevItem.type === 'image') {
+                if (prevItem && prevItem.type === 'image') {
                     const preloadPrev = new Image();
                     preloadPrev.src = getProxiedImageUrl(prevItem.src);
                 }
@@ -2325,16 +2871,28 @@
         function modalNext(e) {
             if(e) e.stopPropagation();
             if(modalItems.length <= 1) return;
-            modalIndex = (modalIndex + 1) % modalItems.length;
+            if (isShuffleEnabled && shuffleOrder.length === modalItems.length) {
+                shufflePos = (shufflePos + 1) % shuffleOrder.length;
+                modalIndex = shuffleOrder[shufflePos];
+            } else {
+                modalIndex = (modalIndex + 1) % modalItems.length;
+            }
             if (autoplayTimer) clearTimeout(autoplayTimer);
+            stopAutoplayProgress();
             updateModalContent();
         }
         
         function modalPrev(e) {
             if(e) e.stopPropagation();
             if(modalItems.length <= 1) return;
-            modalIndex = (modalIndex - 1 + modalItems.length) % modalItems.length;
+            if (isShuffleEnabled && shuffleOrder.length === modalItems.length) {
+                shufflePos = (shufflePos - 1 + shuffleOrder.length) % shuffleOrder.length;
+                modalIndex = shuffleOrder[shufflePos];
+            } else {
+                modalIndex = (modalIndex - 1 + modalItems.length) % modalItems.length;
+            }
             if (autoplayTimer) clearTimeout(autoplayTimer);
+            stopAutoplayProgress();
             updateModalContent();
         }
 
@@ -2346,6 +2904,10 @@
             modalVideo.classList.add('scale-95');
             
             stopAutoplay();
+            stopModalAudio();
+            applyModalZoom(1);
+            const helpOverlay = document.getElementById('modal-shortcuts-help');
+            if (helpOverlay) helpOverlay.classList.add('hidden');
 
             if(isShowingFavorites) showFavorites();
             else updateFavCount();
@@ -2360,11 +2922,116 @@
             }, 200);
         }
 
+        // Double-click zoom on desktop
+        modalImg.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            applyModalZoom(modalZoom > 1 ? 1 : 2);
+        });
+
+        // Touch gestures: swipe left/right/down + pinch/double-tap zoom
+        let touchStartX = 0;
+        let touchStartY = 0;
+        let lastTapTime = 0;
+        let pinchStartDist = 0;
+        let pinchStartZoom = 1;
+        let isPinching = false;
+
+        modal.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 2) {
+                isPinching = true;
+                pinchStartDist = Math.hypot(
+                    e.touches[0].clientX - e.touches[1].clientX,
+                    e.touches[0].clientY - e.touches[1].clientY
+                );
+                pinchStartZoom = modalZoom;
+            } else if (e.touches.length === 1) {
+                isPinching = false;
+                touchStartX = e.touches[0].clientX;
+                touchStartY = e.touches[0].clientY;
+            }
+        }, { passive: true });
+
+        modal.addEventListener('touchmove', (e) => {
+            if (e.touches.length === 2 && isPinching && !modalImg.classList.contains('hidden')) {
+                const dist = Math.hypot(
+                    e.touches[0].clientX - e.touches[1].clientX,
+                    e.touches[0].clientY - e.touches[1].clientY
+                );
+                if (pinchStartDist > 0) {
+                    applyModalZoom(pinchStartZoom * (dist / pinchStartDist));
+                }
+            }
+        }, { passive: true });
+
+        modal.addEventListener('touchend', (e) => {
+            if (isPinching) {
+                if (e.touches.length < 2) isPinching = false;
+                return;
+            }
+            if (e.changedTouches.length !== 1) return;
+            const dx = e.changedTouches[0].clientX - touchStartX;
+            const dy = e.changedTouches[0].clientY - touchStartY;
+
+            // Double-tap zoom on image
+            if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && e.target === modalImg) {
+                const now = Date.now();
+                if (now - lastTapTime < 300) {
+                    applyModalZoom(modalZoom > 1 ? 1 : 2);
+                    lastTapTime = 0;
+                    return;
+                }
+                lastTapTime = now;
+            }
+
+            if (modalZoom > 1) return;
+            if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                if (dx < 0) modalNext();
+                else modalPrev();
+            } else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+                closeModal();
+            }
+        }, { passive: true });
+
         document.addEventListener('keydown', (e) => {
+            const activeTag = document.activeElement && document.activeElement.tagName;
+            const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+
             if (!modal.classList.contains('hidden')) {
-                if (e.key === 'Escape') closeModal();
+                if (e.key === 'Escape') {
+                    const helpOverlay = document.getElementById('modal-shortcuts-help');
+                    if (helpOverlay && !helpOverlay.classList.contains('hidden')) {
+                        helpOverlay.classList.add('hidden');
+                    } else {
+                        closeModal();
+                    }
+                    return;
+                }
+                if (isTyping) return;
+
                 if (e.key === 'ArrowLeft') modalPrev(e);
-                if (e.key === 'ArrowRight') modalNext(e);
+                else if (e.key === 'ArrowRight') modalNext(e);
+                else if (e.key === ' ') {
+                    e.preventDefault();
+                    if (!modalVideo.classList.contains('hidden')) {
+                        if (modalVideo.paused) modalVideo.play().catch(() => {});
+                        else modalVideo.pause();
+                    } else {
+                        toggleAutoplayState(e);
+                    }
+                } else if (e.key === 'f' || e.key === 'F') {
+                    const item = modalItems[modalIndex];
+                    if (item) toggleFavorite(getCardMediaForModalItem(item), item.title || modalCurrentTitle, item.author || '', item.subreddit || '', 'modal', e);
+                } else if (e.key === 's' || e.key === 'S') {
+                    toggleModalSelection(e);
+                } else if (e.key === 'd' || e.key === 'D') {
+                    downloadSingleMedia(modalItems[modalIndex], e);
+                } else if (e.key === 'm' || e.key === 'M') {
+                    toggleModalMute(e);
+                } else if (e.key === 'r' || e.key === 'R') {
+                    toggleShuffle(e);
+                } else if (e.key === '?') {
+                    toggleModalHelp(e);
+                }
             } else if (!document.getElementById('tag-manager-drawer').classList.contains('hidden')) {
                 if (e.key === 'Escape') closeTagManager();
             }

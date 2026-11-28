@@ -101,7 +101,7 @@ app.use((req, res, next) => {
     res.setHeader(
         'Content-Security-Policy',
         "default-src 'self'; " +
-        "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdnjs.cloudflare.com; " +
+        "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; " +
         "style-src 'self' 'unsafe-inline'; " +
         "img-src 'self' data: blob: https:; " +
         "media-src 'self' blob: https:; " +
@@ -207,7 +207,7 @@ function pruneCache() {
         let totalSize = 0;
         
         files.forEach(file => {
-            if (file.endsWith('.json')) return;
+            if (file.endsWith('.json') || file.endsWith('.tmp')) return;
             const filePath = path.join(CACHE_DIR, file);
             try {
                 const stats = fs.statSync(filePath);
@@ -472,9 +472,66 @@ function isRedditApiRequest(parsedUrl) {
     return path.endsWith('.json') || path.includes('/r/') || path.includes('/user/') || path.includes('/api/');
 }
 
+function parseRangeHeader(rangeHeader, fileSize) {
+    if (!rangeHeader || typeof rangeHeader !== 'string') return null;
+    if (fileSize <= 0 || rangeHeader.includes(',')) return { invalid: true };
+    const match = rangeHeader.trim().match(/^bytes=(\d*)-(\d*)$/i);
+    if (!match) return { invalid: true };
+
+    const [, startStr, endStr] = match;
+    if (!startStr && !endStr) return { invalid: true };
+
+    let start;
+    let end;
+    if (!startStr) {
+        const suffixLength = parseInt(endStr, 10);
+        if (!Number.isFinite(suffixLength) || suffixLength <= 0) return { invalid: true };
+        start = Math.max(0, fileSize - suffixLength);
+        end = fileSize - 1;
+    } else {
+        start = parseInt(startStr, 10);
+        end = endStr ? parseInt(endStr, 10) : fileSize - 1;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= fileSize || start > end) {
+            return { invalid: true };
+        }
+        end = Math.min(end, fileSize - 1);
+    }
+
+    return { start, end };
+}
+
+function buildSafeDownloadFilename(targetUrl, requestedFilename, contentType) {
+    let rawName = '';
+    if (typeof requestedFilename === 'string' && requestedFilename.trim()) {
+        rawName = requestedFilename.trim();
+    } else {
+        rawName = (targetUrl || '').split('/').pop().split('?')[0].split('#')[0] || 'media';
+    }
+
+    let cleanName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^[._]+/, '');
+    if (!cleanName) cleanName = 'media';
+
+    const extMatch = cleanName.match(/\.(jpg|jpeg|png|gif|webp|mp4|webm|m4a)$/i);
+    if (!extMatch) {
+        const ct = (contentType || '').toLowerCase();
+        let ext = '.jpg';
+        if (ct.includes('video/webm')) ext = '.webm';
+        else if (ct.includes('video/')) ext = '.mp4';
+        else if (ct.includes('audio/')) ext = '.mp4';
+        else if (ct.includes('image/png')) ext = '.png';
+        else if (ct.includes('image/gif')) ext = '.gif';
+        else if (ct.includes('image/webp')) ext = '.webp';
+        cleanName += ext;
+    }
+
+    return cleanName.slice(0, 120);
+}
+
 // GET Proxy Endpoint (fetches and streams media streams, caches files locally)
 app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
     const targetUrl = req.query.url;
+    const isDownload = req.query.download === '1' || req.query.download === 'true';
+    const requestedFilename = typeof req.query.filename === 'string' ? req.query.filename : '';
     if (!targetUrl || typeof targetUrl !== 'string') {
         return res.status(400).json({ error: 'Missing or invalid url parameter' });
     }
@@ -589,19 +646,49 @@ app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
         if (fs.existsSync(cacheFilePath) && fs.existsSync(metadataPath)) {
             try {
                 const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
-                res.setHeader('Content-Type', metadata.contentType);
                 const stats = fs.statSync(cacheFilePath);
-                res.setHeader('Content-Length', stats.size);
-                
-                // Update access times for LRU
-                const now = new Date();
-                fs.utimesSync(cacheFilePath, now, now);
-                fs.utimesSync(metadataPath, now, now);
+                const contentType = metadata.contentType || 'application/octet-stream';
 
-                const readStream = fs.createReadStream(cacheFilePath);
+                res.setHeader('Content-Type', contentType);
+                res.setHeader('Accept-Ranges', 'bytes');
+                if (isDownload) {
+                    const safeName = buildSafeDownloadFilename(targetUrl, requestedFilename, contentType);
+                    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+                }
+
+                // Update access times for LRU
+                try {
+                    const now = new Date();
+                    fs.utimesSync(cacheFilePath, now, now);
+                    fs.utimesSync(metadataPath, now, now);
+                } catch (e) {}
+
+                let readStream;
+                if (req.headers.range) {
+                    const range = parseRangeHeader(req.headers.range, stats.size);
+                    if (range && range.invalid) {
+                        res.setHeader('Content-Range', `bytes */${stats.size}`);
+                        return res.status(416).end();
+                    }
+                    const chunkSize = range.end - range.start + 1;
+                    res.status(206);
+                    res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${stats.size}`);
+                    res.setHeader('Content-Length', chunkSize);
+                    readStream = fs.createReadStream(cacheFilePath, { start: range.start, end: range.end });
+                } else {
+                    res.setHeader('Content-Length', stats.size);
+                    readStream = fs.createReadStream(cacheFilePath);
+                }
+
                 readStream.on('error', (cacheReadErr) => {
                     log.warn('Cache read stream error:', cacheReadErr.message);
                     if (!res.headersSent) res.status(500).json({ error: 'Failed to stream cached file' });
+                    else try { res.end(); } catch (e) {}
+                });
+                res.on('close', () => {
+                    if (!res.writableEnded) {
+                        try { readStream.destroy(); } catch (e) {}
+                    }
                 });
                 readStream.pipe(res);
                 return;
@@ -610,71 +697,113 @@ app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
             }
         }
 
+        const upstreamHeaders = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        };
+        if (req.headers.range) {
+            upstreamHeaders['Range'] = req.headers.range;
+        }
+
         const response = await fetch(targetUrl, {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-            },
+            headers: upstreamHeaders,
             signal: AbortSignal.timeout(15000)
         });
 
-        if (!response.ok) {
+        if (!response.ok && response.status !== 206) {
             log.warn(`GET /api/proxy: Fetch failed for target (${response.status}): ${targetUrl}`);
             return res.status(response.status).json({ error: `Media provider returned HTTP ${response.status}` });
         }
 
         const contentType = response.headers.get('content-type') || '';
-        res.setHeader('Content-Type', contentType);
-
         const contentLength = response.headers.get('content-length');
+        const contentRange = response.headers.get('content-range');
+        const acceptRanges = response.headers.get('accept-ranges') || 'bytes';
+
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Accept-Ranges', acceptRanges);
         if (contentLength) {
             res.setHeader('Content-Length', contentLength);
         }
+        if (contentRange) {
+            res.setHeader('Content-Range', contentRange);
+        }
+        if (isDownload) {
+            const safeName = buildSafeDownloadFilename(targetUrl, requestedFilename, contentType);
+            res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+        }
 
+        let isCompleteResponse = response.status === 200;
+        if (!isCompleteResponse && response.status === 206 && contentRange) {
+            const crMatch = contentRange.match(/^bytes\s+0-(\d+)\/(\d+)$/i);
+            if (crMatch && Number(crMatch[1]) + 1 === Number(crMatch[2])) {
+                isCompleteResponse = true;
+            }
+        }
+
+        res.status(response.status);
         const nodeStream = Readable.fromWeb(response.body);
-        const writeStream = fs.createWriteStream(cacheFilePath);
+
+        if (!isCompleteResponse) {
+            nodeStream.on('error', (streamErr) => {
+                log.warn(`GET /api/proxy: Remote range stream aborted (${parsedUrl.hostname}):`, streamErr.message);
+                try { nodeStream.destroy(); } catch (e) {}
+                if (!res.headersSent) res.status(502).json({ error: 'Remote stream error' });
+                else try { res.end(); } catch (e) {}
+            });
+            res.on('close', () => {
+                if (!res.writableEnded) {
+                    try { nodeStream.destroy(); } catch (e) {}
+                }
+            });
+            nodeStream.pipe(res);
+            return;
+        }
+
+        const tempFilePath = `${cacheFilePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
+        const writeStream = fs.createWriteStream(tempFilePath);
 
         let isCleanedUp = false;
-        const cleanupStreams = () => {
+        const cleanupStreams = (unlinkTemp = true) => {
             if (isCleanedUp) return;
             isCleanedUp = true;
             try { nodeStream.destroy(); } catch (e) {}
             try { writeStream.destroy(); } catch (e) {}
+            if (unlinkTemp) {
+                try { fs.unlinkSync(tempFilePath); } catch (e) {}
+            }
         };
 
         // Handle remote stream abort / disconnection without crashing the process
         nodeStream.on('error', (streamErr) => {
             log.warn(`GET /api/proxy: Remote stream aborted (${parsedUrl.hostname}):`, streamErr.message);
-            cleanupStreams();
-            try { fs.unlinkSync(cacheFilePath); } catch (e) {}
-            try { fs.unlinkSync(metadataPath); } catch (e) {}
+            cleanupStreams(true);
         });
 
         writeStream.on('error', (writeErr) => {
             log.warn(`GET /api/proxy: Cache write error for ${urlHash}:`, writeErr.message);
-            cleanupStreams();
-            try { fs.unlinkSync(cacheFilePath); } catch (e) {}
-            try { fs.unlinkSync(metadataPath); } catch (e) {}
+            cleanupStreams(true);
         });
 
         // Client aborted/navigated away before media finished streaming
         res.on('close', () => {
             if (!res.writableEnded) {
-                cleanupStreams();
-                try { fs.unlinkSync(cacheFilePath); } catch (e) {}
-                try { fs.unlinkSync(metadataPath); } catch (e) {}
+                cleanupStreams(true);
             }
         });
 
         writeStream.on('finish', () => {
+            if (isCleanedUp) return;
             try {
+                fs.renameSync(tempFilePath, cacheFilePath);
                 fs.writeFileSync(metadataPath, JSON.stringify({ contentType, targetUrl, savedAt: Date.now() }), 'utf8');
                 setTimeout(pruneCache, 100);
             } catch (metaErr) {
-                log.error('Failed to save metadata:', metaErr);
+                log.error('Failed to finalize cache file:', metaErr);
+                try { fs.unlinkSync(tempFilePath); } catch (e) {}
             }
         });
 
-        // Pipe to response immediately and save to cache file
+        // Pipe to response immediately and save to temp cache file
         nodeStream.pipe(res);
         nodeStream.pipe(writeStream);
 
