@@ -321,7 +321,7 @@ const REDDIT_DEFAULT_CLIENT_ID = 'ohXpoqrZYub1kg';
 const REDDIT_CLIENT_ID = (process.env.REDDIT_CLIENT_ID || REDDIT_DEFAULT_CLIENT_ID).trim();
 const REDDIT_CLIENT_SECRET = (process.env.REDDIT_CLIENT_SECRET || '').trim();
 const REDDIT_MOBILE_USER_AGENT = 'Reddit/Version 2024.37.0/Build 1888053/Android 14';
-const REDDIT_CUSTOM_USER_AGENT = process.env.REDDIT_USER_AGENT || 'reddit-gallery:v1.2.11 (by /u/reddit-gallery-app)';
+const REDDIT_CUSTOM_USER_AGENT = process.env.REDDIT_USER_AGENT || 'reddit-gallery:v1.2.12 (by /u/reddit-gallery-app)';
 
 const redditDeviceId = crypto.randomUUID();
 let cachedRedditAuth = null;

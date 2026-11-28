@@ -921,7 +921,7 @@
             
             statusMsg.classList.add('hidden');
 
-            favorites.forEach(fav => {
+            [...favorites].reverse().forEach(fav => {
                 const fakePostData = { author: fav.author, subreddit: fav.subreddit, title: fav.title };
                 const mediaItemsToUse = fav.mediaItems || [{ src: fav.src, thumb: fav.thumb, type: fav.type }];
                 
