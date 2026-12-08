@@ -43,6 +43,7 @@ A self-hosted, lightweight, and sleek Reddit image & video gallery designed for 
 | `CACHE_LIMIT_GB` | The maximum storage size allocated for local media caching in Gigabytes. | `2` |
 | `REDDIT_CLIENT_ID` | Reddit API Client ID for installed-client or script OAuth access. | `ohXpoqrZYub1kg` (in docker-compose) |
 | `REDDIT_CLIENT_SECRET` | *(Optional)* Custom Reddit API Client Secret if using a registered script-type application. | `""` (empty) |
+| `REDDIT_USERNAME` / `REDDIT_PASSWORD` | *(Optional)* Reddit account login (requires script app ID + secret) so NSFW subreddits load; anonymous access returns empty NSFW feeds. | `""` (empty) |
 
 ---
 
@@ -95,9 +96,9 @@ Every push to the `main` branch (or manual trigger via **Actions -> Build and Pu
 To build and push the image directly from your machine:
 
 ```bash
-docker build -t dhovin/reddit-gallery:latest -t dhovin/reddit-gallery:1.2.13 .
+docker build -t dhovin/reddit-gallery:latest -t dhovin/reddit-gallery:1.2.14 .
 docker push dhovin/reddit-gallery:latest
-docker push dhovin/reddit-gallery:1.2.13
+docker push dhovin/reddit-gallery:1.2.14
 ```
 
 ---

@@ -320,8 +320,12 @@ function isHostAllowed(hostname) {
 const REDDIT_DEFAULT_CLIENT_ID = 'ohXpoqrZYub1kg';
 const REDDIT_CLIENT_ID = (process.env.REDDIT_CLIENT_ID || REDDIT_DEFAULT_CLIENT_ID).trim();
 const REDDIT_CLIENT_SECRET = (process.env.REDDIT_CLIENT_SECRET || '').trim();
+// Optional: log in as a real account (script-type app required) so NSFW subreddits are visible.
+const REDDIT_USERNAME = (process.env.REDDIT_USERNAME || '').trim();
+const REDDIT_PASSWORD = process.env.REDDIT_PASSWORD || '';
+const REDDIT_USER_LOGIN = Boolean(REDDIT_USERNAME && REDDIT_PASSWORD && REDDIT_CLIENT_SECRET);
 const REDDIT_MOBILE_USER_AGENT = 'Reddit/Version 2024.37.0/Build 1888053/Android 14';
-const REDDIT_CUSTOM_USER_AGENT = process.env.REDDIT_USER_AGENT || 'reddit-gallery:v1.2.13 (by /u/reddit-gallery-app)';
+const REDDIT_CUSTOM_USER_AGENT = process.env.REDDIT_USER_AGENT || 'reddit-gallery:v1.2.14 (by /u/reddit-gallery-app)';
 
 const redditDeviceId = crypto.randomUUID();
 let cachedRedditAuth = null;
@@ -354,7 +358,12 @@ async function getRedditAuth(forceRefresh = false) {
             let headers = {};
 
             if (isCustomAuth) {
-                const params = new URLSearchParams({ grant_type: 'client_credentials' });
+                const params = REDDIT_USER_LOGIN
+                    ? new URLSearchParams({ grant_type: 'password', username: REDDIT_USERNAME, password: REDDIT_PASSWORD })
+                    : new URLSearchParams({ grant_type: 'client_credentials' });
+                if (REDDIT_USERNAME && REDDIT_PASSWORD && !REDDIT_CLIENT_SECRET) {
+                    log.warn('REDDIT_USERNAME/REDDIT_PASSWORD set but REDDIT_CLIENT_SECRET is missing; a script-type app is required. Using anonymous access (NSFW subreddits will be empty).');
+                }
                 const tokenRes = await fetch('https://www.reddit.com/api/v1/access_token', {
                     method: 'POST',
                     headers: {
@@ -374,9 +383,10 @@ async function getRedditAuth(forceRefresh = false) {
                 const tokenData = await tokenRes.json();
                 if (!tokenData.access_token) {
                     const errMsg = tokenData.error || 'Token response missing access_token';
-                    throw new Error(`Reddit API token acquisition failed: ${errMsg}`);
+                    throw new Error(`Reddit API token acquisition failed: ${errMsg}${REDDIT_USER_LOGIN ? ' (check REDDIT_USERNAME/REDDIT_PASSWORD; 2FA accounts must use "password:123456")' : ''}`);
                 }
 
+                if (REDDIT_USER_LOGIN) log.info(`Authenticated to Reddit as u/${REDDIT_USERNAME}`);
                 token = tokenData.access_token;
                 expiresInSec = tokenData.expires_in || 3600;
                 headers = { 'User-Agent': REDDIT_CUSTOM_USER_AGENT };

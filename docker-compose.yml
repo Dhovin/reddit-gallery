@@ -18,3 +18,5 @@ services:
       - NODE_ENV=production
       - REDDIT_CLIENT_ID=${REDDIT_CLIENT_ID:-ohXpoqrZYub1kg} # Public installed-client ID (override via .env if desired)
       - REDDIT_CLIENT_SECRET=${REDDIT_CLIENT_SECRET:-}       # Optional: Custom OAuth secret if using script app
+      - REDDIT_USERNAME=${REDDIT_USERNAME:-}                 # Optional: Reddit login (needs script app + secret) to view NSFW subreddits
+      - REDDIT_PASSWORD=${REDDIT_PASSWORD:-}
