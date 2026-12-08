@@ -96,9 +96,9 @@ Every push to the `main` branch (or manual trigger via **Actions -> Build and Pu
 To build and push the image directly from your machine:
 
 ```bash
-docker build -t dhovin/reddit-gallery:latest -t dhovin/reddit-gallery:1.2.14 .
+docker build -t dhovin/reddit-gallery:latest -t dhovin/reddit-gallery:1.2.15 .
 docker push dhovin/reddit-gallery:latest
-docker push dhovin/reddit-gallery:1.2.14
+docker push dhovin/reddit-gallery:1.2.15
 ```
 
 ---

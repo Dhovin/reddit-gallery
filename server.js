@@ -239,6 +239,7 @@ function pruneCache() {
                     fs.unlinkSync(metaPath);
                 }
                 totalSize -= file.size;
+                invalidateCacheIndex();
                 log.info(`Deleted cache file: ${file.name}`);
                 if (totalSize <= CACHE_LIMIT) break;
             } catch (delErr) {
@@ -248,6 +249,111 @@ function pruneCache() {
     } catch (err) {
         log.error('Failed to prune cache:', err);
     }
+}
+
+// --- Local Cache Index & Browser Helpers ---
+let cacheIndex = null;
+let cacheIndexBuiltAt = 0;
+const CACHE_INDEX_TTL_MS = 15000;
+const CACHE_ID_REGEX = /^[a-zA-Z0-9_-]{8,128}$/;
+
+function invalidateCacheIndex() {
+    cacheIndex = null;
+    cacheIndexBuiltAt = 0;
+}
+
+function seededHash(seed, str) {
+    const input = `${seed}:${str}`;
+    let h = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+        h ^= input.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+}
+
+function getCacheIndex(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && cacheIndex && (now - cacheIndexBuiltAt < CACHE_INDEX_TTL_MS)) {
+        return cacheIndex;
+    }
+
+    if (!fs.existsSync(CACHE_DIR)) {
+        cacheIndex = [];
+        cacheIndexBuiltAt = now;
+        return cacheIndex;
+    }
+
+    const items = [];
+    const entries = fs.readdirSync(CACHE_DIR);
+    for (const name of entries) {
+        if (name.endsWith('.json') || name.endsWith('.tmp')) continue;
+        if (!CACHE_ID_REGEX.test(name)) continue;
+
+        const filePath = path.join(CACHE_DIR, name);
+        let stat;
+        try {
+            stat = fs.statSync(filePath);
+        } catch (_) {
+            continue;
+        }
+        if (!stat.isFile() || stat.size === 0) continue;
+
+        let meta = {};
+        const metaPath = filePath + '.json';
+        try {
+            if (fs.existsSync(metaPath)) {
+                meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+            }
+        } catch (_) {}
+
+        const contentType = typeof meta.contentType === 'string'
+            ? meta.contentType.split(';')[0].trim().toLowerCase()
+            : '';
+        if (!contentType.startsWith('image/') && !contentType.startsWith('video/')) {
+            continue;
+        }
+
+        const targetUrl = typeof meta.targetUrl === 'string' ? meta.targetUrl : '';
+        if (/DASH_AUDIO|\/audio(?:[?#]|$)/i.test(targetUrl)) {
+            continue;
+        }
+
+        const type = contentType.startsWith('video/') ? 'video' : 'image';
+        const savedAt = (typeof meta.savedAt === 'number' && Number.isFinite(meta.savedAt) && meta.savedAt > 0)
+            ? meta.savedAt
+            : stat.mtimeMs;
+
+        let host = 'local';
+        let label = name.slice(0, 12);
+        if (targetUrl) {
+            try {
+                const parsed = new URL(targetUrl);
+                host = parsed.hostname || 'local';
+                const leaf = parsed.pathname.split('/').filter(Boolean).pop();
+                if (leaf) {
+                    const cleanLeaf = decodeURIComponent(leaf).replace(/[^a-zA-Z0-9._-]/g, '_');
+                    if (cleanLeaf) label = cleanLeaf.slice(0, 80);
+                }
+            } catch (_) {}
+        }
+
+        items.push({
+            id: name,
+            url: `/api/cache/${name}`,
+            targetUrl,
+            contentType,
+            type,
+            size: stat.size,
+            savedAt,
+            host,
+            label
+        });
+    }
+
+    cacheIndex = items;
+    cacheIndexBuiltAt = now;
+    return cacheIndex;
 }
 
 // In-Memory Sliding-Window Rate Limiter
@@ -325,7 +431,7 @@ const REDDIT_USERNAME = (process.env.REDDIT_USERNAME || '').trim();
 const REDDIT_PASSWORD = process.env.REDDIT_PASSWORD || '';
 const REDDIT_USER_LOGIN = Boolean(REDDIT_USERNAME && REDDIT_PASSWORD && REDDIT_CLIENT_SECRET);
 const REDDIT_MOBILE_USER_AGENT = 'Reddit/Version 2024.37.0/Build 1888053/Android 14';
-const REDDIT_CUSTOM_USER_AGENT = process.env.REDDIT_USER_AGENT || 'reddit-gallery:v1.2.14 (by /u/reddit-gallery-app)';
+const REDDIT_CUSTOM_USER_AGENT = process.env.REDDIT_USER_AGENT || 'reddit-gallery:v1.2.15 (by /u/reddit-gallery-app)';
 
 const redditDeviceId = crypto.randomUUID();
 let cachedRedditAuth = null;
@@ -536,6 +642,136 @@ function buildSafeDownloadFilename(targetUrl, requestedFilename, contentType) {
 
     return cleanName.slice(0, 120);
 }
+
+// GET Local Cache Index Endpoint (paginated, filterable, sortable)
+app.get('/api/cache', (req, res) => {
+    try {
+        const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+        const limit = req.query.limit === '0'
+            ? 0
+            : Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 60));
+        const typeParam = typeof req.query.type === 'string' ? req.query.type.toLowerCase() : 'all';
+        const filterType = (typeParam === 'image' || typeParam === 'video') ? typeParam : 'all';
+        const sortParam = typeof req.query.sort === 'string' ? req.query.sort.toLowerCase() : 'newest';
+        const sortMode = ['newest', 'oldest', 'largest', 'random'].includes(sortParam) ? sortParam : 'newest';
+        const seed = typeof req.query.seed === 'string' && req.query.seed ? req.query.seed : 'default';
+        const forceRefresh = req.query.refresh === '1';
+
+        const allItems = getCacheIndex(forceRefresh);
+        const counts = { image: 0, video: 0 };
+        let totalBytes = 0;
+        for (const item of allItems) {
+            if (item.type === 'video') counts.video++;
+            else counts.image++;
+            totalBytes += item.size;
+        }
+
+        const filtered = filterType === 'all'
+            ? allItems.slice()
+            : allItems.filter(item => item.type === filterType);
+
+        if (sortMode === 'oldest') {
+            filtered.sort((a, b) => a.savedAt - b.savedAt);
+        } else if (sortMode === 'largest') {
+            filtered.sort((a, b) => b.size - a.size);
+        } else if (sortMode === 'random') {
+            filtered.sort((a, b) => seededHash(seed, a.id) - seededHash(seed, b.id));
+        } else {
+            filtered.sort((a, b) => b.savedAt - a.savedAt);
+        }
+
+        const items = limit === 0 ? [] : filtered.slice(offset, offset + limit);
+        res.json({
+            total: filtered.length,
+            totalAll: allItems.length,
+            counts,
+            totalBytes,
+            offset,
+            limit,
+            hasMore: offset + items.length < filtered.length,
+            items
+        });
+    } catch (err) {
+        log.error('GET /api/cache failed:', err);
+        res.status(500).json({ error: 'Failed to read local cache index' });
+    }
+});
+
+// GET Local Cached Media File Endpoint (supports Range requests & direct downloads)
+app.get('/api/cache/:id', (req, res) => {
+    const id = req.params.id;
+    if (!id || !CACHE_ID_REGEX.test(id)) {
+        return res.status(400).json({ error: 'Invalid cache ID' });
+    }
+
+    const cacheRoot = path.resolve(CACHE_DIR);
+    const cacheFilePath = path.resolve(CACHE_DIR, id);
+    if (!cacheFilePath.startsWith(cacheRoot + path.sep)) {
+        return res.status(403).json({ error: 'Forbidden cache path' });
+    }
+
+    let stats;
+    try {
+        if (!fs.existsSync(cacheFilePath)) {
+            return res.status(404).json({ error: 'Cached media not found' });
+        }
+        stats = fs.statSync(cacheFilePath);
+        if (!stats.isFile()) {
+            return res.status(404).json({ error: 'Cached media not found' });
+        }
+    } catch (err) {
+        return res.status(404).json({ error: 'Cached media not found' });
+    }
+
+    let metadata = {};
+    const metadataPath = cacheFilePath + '.json';
+    try {
+        if (fs.existsSync(metadataPath)) {
+            metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+        }
+    } catch (_) {}
+
+    const contentType = metadata.contentType || 'application/octet-stream';
+    const isDownload = req.query.download === '1' || req.query.download === 'true';
+    const requestedFilename = typeof req.query.filename === 'string' ? req.query.filename : '';
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    if (isDownload) {
+        const safeName = buildSafeDownloadFilename(metadata.targetUrl || id, requestedFilename, contentType);
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    }
+
+    let readStream;
+    if (req.headers.range) {
+        const range = parseRangeHeader(req.headers.range, stats.size);
+        if (range && range.invalid) {
+            res.setHeader('Content-Range', `bytes */${stats.size}`);
+            return res.status(416).end();
+        }
+        const chunkSize = range.end - range.start + 1;
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${stats.size}`);
+        res.setHeader('Content-Length', chunkSize);
+        readStream = fs.createReadStream(cacheFilePath, { start: range.start, end: range.end });
+    } else {
+        res.setHeader('Content-Length', stats.size);
+        readStream = fs.createReadStream(cacheFilePath);
+    }
+
+    readStream.on('error', (cacheReadErr) => {
+        log.warn('GET /api/cache/:id stream error:', cacheReadErr.message);
+        if (!res.headersSent) res.status(500).json({ error: 'Failed to stream cached file' });
+        else try { res.end(); } catch (e) {}
+    });
+    res.on('close', () => {
+        if (!res.writableEnded) {
+            try { readStream.destroy(); } catch (e) {}
+        }
+    });
+    readStream.pipe(res);
+});
 
 // GET Proxy Endpoint (fetches and streams media streams, caches files locally)
 app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
@@ -806,6 +1042,7 @@ app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
             try {
                 fs.renameSync(tempFilePath, cacheFilePath);
                 fs.writeFileSync(metadataPath, JSON.stringify({ contentType, targetUrl, savedAt: Date.now() }), 'utf8');
+                invalidateCacheIndex();
                 setTimeout(pruneCache, 100);
             } catch (metaErr) {
                 log.error('Failed to finalize cache file:', metaErr);
@@ -924,6 +1161,44 @@ app.post('/api/download-zip', downloadRateLimiter, async (req, res) => {
         for (const targetUrl of candidateUrls) {
             if (appended || isAborted) break;
 
+            if (typeof targetUrl === 'string' && targetUrl.startsWith('/api/cache/')) {
+                try {
+                    const cacheId = targetUrl.slice('/api/cache/'.length).split('?')[0].split('#')[0];
+                    if (CACHE_ID_REGEX.test(cacheId)) {
+                        const cacheRoot = path.resolve(CACHE_DIR);
+                        const localCachePath = path.resolve(CACHE_DIR, cacheId);
+                        if (localCachePath.startsWith(cacheRoot + path.sep) && fs.existsSync(localCachePath)) {
+                            let zipEntryName = finalFilename;
+                            if (!match) {
+                                try {
+                                    const localMetaPath = localCachePath + '.json';
+                                    if (fs.existsSync(localMetaPath)) {
+                                        const localMeta = JSON.parse(fs.readFileSync(localMetaPath, 'utf8'));
+                                        const ct = (localMeta.contentType || '').toLowerCase();
+                                        let refinedExt = ext;
+                                        if (ct.includes('image/png')) refinedExt = '.png';
+                                        else if (ct.includes('image/gif')) refinedExt = '.gif';
+                                        else if (ct.includes('image/webp')) refinedExt = '.webp';
+                                        else if (ct.includes('video/webm')) refinedExt = '.webm';
+                                        else if (ct.includes('video/mp4')) refinedExt = '.mp4';
+                                        else if (ct.includes('image/jpeg')) refinedExt = '.jpg';
+                                        if (refinedExt !== ext) {
+                                            zipEntryName = finalFilename.slice(0, -ext.length) + refinedExt;
+                                        }
+                                    }
+                                } catch (_) {}
+                            }
+                            if (!isAborted) {
+                                archive.file(localCachePath, { name: zipEntryName });
+                                appended = true;
+                            }
+                            break;
+                        }
+                    }
+                } catch (_) {}
+                continue;
+            }
+
             try {
                 const parsedUrl = new URL(targetUrl);
                 if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') continue;
@@ -976,6 +1251,7 @@ app.post('/api/download-zip', downloadRateLimiter, async (req, res) => {
                         }
                         archive.file(cacheFilePath, { name: finalFilename });
                         appended = true;
+                        invalidateCacheIndex();
                         setTimeout(pruneCache, 100);
                         break;
                     } else {

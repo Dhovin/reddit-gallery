@@ -190,6 +190,12 @@
                         <span id="fav-label" class="text-xs font-bold whitespace-nowrap">Favorites (0)</span>
                     </div>
 
+                    <!-- Cached Media -->
+                    <div onclick="showCached()" class="flex items-center gap-1.5 cursor-pointer hover:bg-white/5 p-1.5 rounded select-none transition-colors text-emerald-400">
+                        <span class="text-sm">💾</span>
+                        <span id="cache-label" class="text-xs font-bold whitespace-nowrap">Cached (0)</span>
+                    </div>
+
                     <!-- Blocked Users -->
                     <div id="blocked-container" class="flex flex-col items-end shrink-0 relative group">
                         <!-- Collapsible Header -->
@@ -225,6 +231,27 @@
             <button onclick="triggerRefresh()" class="bg-pink-500 hover:bg-pink-600 text-white px-5 py-2 rounded-full font-bold transition-colors text-sm shadow flex items-center gap-2">
                 &larr; Back to Feed
             </button>
+        </div>
+
+        <!-- Cache Context Banner -->
+        <div id="cache-banner" class="max-w-7xl mx-auto mb-6 p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-center flex flex-col lg:flex-row items-center justify-between gap-3 hidden shadow-inner">
+            <span id="cache-banner-title" class="font-bold text-emerald-400 text-lg">Viewing Local Cache</span>
+            <div class="flex flex-wrap items-center justify-center gap-2">
+                <div class="flex items-center gap-1 bg-black/30 p-1 rounded-lg border border-emerald-500/20">
+                    <button data-cache-type="all" onclick="setCacheFilter('all')" class="px-3 py-1 rounded text-xs font-bold bg-emerald-500 text-white transition-colors">All</button>
+                    <button data-cache-type="image" onclick="setCacheFilter('image')" class="px-3 py-1 rounded text-xs font-bold text-gray-300 hover:text-white transition-colors">Images</button>
+                    <button data-cache-type="video" onclick="setCacheFilter('video')" class="px-3 py-1 rounded text-xs font-bold text-gray-300 hover:text-white transition-colors">Videos</button>
+                </div>
+                <select id="cache-sort-select" onchange="setCacheSort(this.value)" class="bg-card text-gray-200 border border-emerald-500/30 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:border-emerald-400">
+                    <option value="newest">Newest</option>
+                    <option value="oldest">Oldest</option>
+                    <option value="largest">Largest</option>
+                    <option value="random">Random</option>
+                </select>
+                <button onclick="triggerRefresh()" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-1.5 rounded-full font-bold transition-colors text-sm shadow flex items-center gap-2">
+                    &larr; Back to Feed
+                </button>
+            </div>
         </div>
 
         <div id="status-msg" class="text-center py-8 text-gray-400 hidden"></div>
@@ -580,6 +607,13 @@
         
         let isLoading = false;
         let isShowingFavorites = false;
+        let isShowingCache = false;
+        let cacheOffset = 0;
+        let cacheHasMore = false;
+        let cacheFilterType = 'all';
+        let cacheSort = 'newest';
+        let cacheRandomSeed = String(Date.now());
+        const CACHE_PAGE_SIZE = 60;
         let observer;
         
         // Autoplay state
@@ -601,6 +635,8 @@
         const btnDownloadSelected = document.getElementById('btn-download-selected');
         const contextBanner = document.getElementById('context-banner');
         const favLabel = document.getElementById('fav-label');
+        const cacheBanner = document.getElementById('cache-banner');
+        const cacheLabel = document.getElementById('cache-label');
 
         function getProxiedImageUrl(url) {
             if (!url) return '';
@@ -742,6 +778,7 @@
             renderChips();
             renderBlocked();
             updateFavCount();
+            updateCacheCount();
             refreshFeed();
         });
 
@@ -755,10 +792,16 @@
         observer = new IntersectionObserver((entries) => {
             const entry = entries[0];
             if (entry.isIntersecting && !isLoading && !isShowingFavorites && isSettingsLoaded) {
-                const activeItems = subreddits.filter(s => s.active);
-                const hasMore = activeItems.some(s => cursors[s.name] !== null);
-                if (hasMore) {
-                    fetchImages();
+                if (isShowingCache) {
+                    if (cacheHasMore) {
+                        fetchCachedMedia();
+                    }
+                } else {
+                    const activeItems = subreddits.filter(s => s.active);
+                    const hasMore = activeItems.some(s => cursors[s.name] !== null);
+                    if (hasMore) {
+                        fetchImages();
+                    }
                 }
             }
         }, observerOptions);
@@ -771,7 +814,9 @@
 
         function triggerRefresh() {
             isShowingFavorites = false;
+            isShowingCache = false;
             contextBanner.classList.add('hidden');
+            cacheBanner.classList.add('hidden');
             observer.observe(sentinel);
             refreshFeed();
         }
@@ -926,12 +971,24 @@
             const cleanTitle = (item.title || '').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
             const rawLeaf = (item.src.split('/').pop().split('?')[0].split('#')[0]) || 'media';
             const extMatch = rawLeaf.match(/\.(jpg|jpeg|png|gif|webp|mp4|webm)$/i);
-            const ext = extMatch ? extMatch[0].toLowerCase() : (item.type === 'video' ? '.mp4' : '.jpg');
+            let ext = extMatch ? extMatch[0].toLowerCase() : (item.type === 'video' ? '.mp4' : '.jpg');
+            if (!extMatch && item.contentType) {
+                const ct = item.contentType.toLowerCase();
+                if (ct.includes('image/png')) ext = '.png';
+                else if (ct.includes('image/gif')) ext = '.gif';
+                else if (ct.includes('image/webp')) ext = '.webp';
+                else if (ct.includes('video/webm')) ext = '.webm';
+                else if (ct.includes('video/mp4')) ext = '.mp4';
+                else if (ct.includes('image/jpeg')) ext = '.jpg';
+            }
             const filename = cleanTitle ? `${cleanTitle}${ext}` : rawLeaf;
-            const isProxied = getProxiedImageUrl(item.src).startsWith('/api/proxy');
-            const downloadUrl = isProxied
-                ? `/api/proxy?url=${encodeURIComponent(item.src)}&download=1&filename=${encodeURIComponent(filename)}`
-                : item.src;
+            const isCached = item.src.startsWith('/api/cache/');
+            const isProxied = !isCached && getProxiedImageUrl(item.src).startsWith('/api/proxy');
+            const downloadUrl = isCached
+                ? `${item.src}?download=1&filename=${encodeURIComponent(filename)}`
+                : (isProxied
+                    ? `/api/proxy?url=${encodeURIComponent(item.src)}&download=1&filename=${encodeURIComponent(filename)}`
+                    : item.src);
 
             const a = document.createElement('a');
             a.href = downloadUrl;
@@ -999,6 +1056,8 @@
 
         function showFavorites() {
             isShowingFavorites = true;
+            isShowingCache = false;
+            cacheBanner.classList.add('hidden');
             contextBanner.classList.remove('hidden');
             observer.unobserve(sentinel);
 
@@ -1029,6 +1088,157 @@
                     fallbackSrc2: m.fallbackSrc2
                 }));
             });
+        }
+
+        // --- Local Cache View Logic ---
+
+        function formatBytes(bytes) {
+            if (!bytes || bytes <= 0) return '0 B';
+            if (bytes >= 1024 * 1024 * 1024) return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+            if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+            if (bytes >= 1024) return Math.round(bytes / 1024) + ' KB';
+            return bytes + ' B';
+        }
+
+        async function updateCacheCount() {
+            try {
+                const res = await fetch('/api/cache?limit=0');
+                if (!res.ok) return;
+                const data = await res.json();
+                if (cacheLabel) {
+                    cacheLabel.textContent = `Cached (${(data.totalAll || 0).toLocaleString()})`;
+                }
+            } catch (e) {}
+        }
+
+        function updateCacheFilterUI() {
+            document.querySelectorAll('[data-cache-type]').forEach(btn => {
+                const isActive = btn.dataset.cacheType === cacheFilterType;
+                btn.className = isActive
+                    ? 'px-3 py-1 rounded text-xs font-bold bg-emerald-500 text-white transition-colors'
+                    : 'px-3 py-1 rounded text-xs font-bold text-gray-300 hover:text-white transition-colors';
+            });
+            const sortSelect = document.getElementById('cache-sort-select');
+            if (sortSelect && sortSelect.value !== cacheSort) {
+                sortSelect.value = cacheSort;
+            }
+        }
+
+        function setCacheFilter(type) {
+            cacheFilterType = type;
+            showCached(false);
+        }
+
+        function setCacheSort(sort) {
+            cacheSort = sort;
+            if (sort === 'random') {
+                cacheRandomSeed = String(Date.now());
+            }
+            showCached(false);
+        }
+
+        async function showCached(resetFilters = false) {
+            if (resetFilters) {
+                cacheFilterType = 'all';
+                cacheSort = 'newest';
+            }
+            isShowingCache = true;
+            isShowingFavorites = false;
+            contextBanner.classList.add('hidden');
+            cacheBanner.classList.remove('hidden');
+            updateCacheFilterUI();
+
+            cacheOffset = 0;
+            cacheHasMore = true;
+            grid.innerHTML = '';
+            currentImageMap.clear();
+            selectedImages.clear();
+            updateDownloadUI();
+
+            observer.unobserve(sentinel);
+            setTimeout(() => observer.observe(sentinel), 100);
+
+            await fetchCachedMedia(true);
+        }
+
+        async function fetchCachedMedia(forceRefresh = false) {
+            if (!isShowingCache || isLoading || !cacheHasMore) return;
+            isLoading = true;
+            loadingIndicator.classList.remove('hidden');
+            statusMsg.classList.add('hidden');
+
+            try {
+                const url = `/api/cache?offset=${cacheOffset}&limit=${CACHE_PAGE_SIZE}&type=${encodeURIComponent(cacheFilterType)}&sort=${encodeURIComponent(cacheSort)}&seed=${encodeURIComponent(cacheRandomSeed)}${forceRefresh ? '&refresh=1' : ''}`;
+                const res = await fetch(url);
+                if (!res.ok) {
+                    throw new Error(`Server returned HTTP ${res.status}`);
+                }
+                const data = await res.json();
+
+                if (cacheLabel) {
+                    cacheLabel.textContent = `Cached (${(data.totalAll || 0).toLocaleString()})`;
+                }
+                const bannerTitle = document.getElementById('cache-banner-title');
+                if (bannerTitle) {
+                    const shownCount = (data.total || 0).toLocaleString();
+                    const allCount = (data.totalAll || 0).toLocaleString();
+                    const countText = cacheFilterType === 'all'
+                        ? `${allCount} items`
+                        : `${shownCount} of ${allCount} items`;
+                    bannerTitle.textContent = `Viewing Local Cache (${countText} · ${formatBytes(data.totalBytes || 0)})`;
+                }
+
+                const items = Array.isArray(data.items) ? data.items : [];
+                items.forEach(item => {
+                    const mediaObj = {
+                        src: item.url,
+                        thumb: item.url,
+                        type: item.type,
+                        contentType: item.contentType,
+                        fallbackSrc: item.targetUrl || null,
+                        size: item.size,
+                        savedAt: item.savedAt
+                    };
+                    const postData = {
+                        author: '',
+                        subreddit: '',
+                        title: item.label || item.id,
+                        permalink: '',
+                        isCachedItem: true,
+                        cacheHost: item.host,
+                        cacheSize: item.size,
+                        cacheSavedAt: item.savedAt
+                    };
+                    createCard(postData, [mediaObj], postData.title);
+                    currentImageMap.set(mediaObj.src, {
+                        title: postData.title,
+                        type: mediaObj.type,
+                        fallbackSrc: mediaObj.fallbackSrc
+                    });
+                });
+
+                cacheOffset += items.length;
+                cacheHasMore = Boolean(data.hasMore);
+
+                if (grid.children.length === 0) {
+                    statusMsg.innerHTML = '<span class="text-gray-400">No cached media found.</span>';
+                    statusMsg.classList.remove('hidden');
+                }
+            } catch (err) {
+                console.error('Failed to load cached media:', err);
+                statusMsg.innerHTML = `<span class="text-red-400">Failed to load cached media: ${escapeHtml(err.message)}</span>`;
+                statusMsg.classList.remove('hidden');
+                cacheHasMore = false;
+            } finally {
+                isLoading = false;
+                if (!cacheHasMore) {
+                    loadingIndicator.classList.add('hidden');
+                } else {
+                    setTimeout(() => {
+                        if (!isLoading) loadingIndicator.classList.add('hidden');
+                    }, 200);
+                }
+            }
         }
 
 
@@ -1161,7 +1371,7 @@
                 subreddits.push({ name: cleanName, active: true });
                 saveSources();
                 renderChips();
-                if (!isShowingFavorites) refreshFeed();
+                if (!isShowingFavorites && !isShowingCache) refreshFeed();
             } else {
                 if (!existing.active) {
                     toggleSubreddit(existing.name);
@@ -1174,7 +1384,7 @@
             subreddits = subreddits.filter(s => s.name !== name);
             saveSources();
             renderChips();
-            if (!isShowingFavorites) refreshFeed();
+            if (!isShowingFavorites && !isShowingCache) refreshFeed();
         }
 
         function toggleSubreddit(name) {
@@ -1186,7 +1396,7 @@
                 }
                 saveSources();
                 renderChips();
-                if (!isShowingFavorites) refreshFeed();
+                if (!isShowingFavorites && !isShowingCache) refreshFeed();
             }
         }
 
@@ -1322,7 +1532,7 @@
             saveSources();
             renderChips();
             renderTagsInManager();
-            if (!isShowingFavorites) refreshFeed();
+            if (!isShowingFavorites && !isShowingCache) refreshFeed();
         }
 
         function saveCurrentAsPreset() {
@@ -1491,7 +1701,7 @@
                     saveSources();
                     renderChips();
                     renderTagsInManager();
-                    if (!isShowingFavorites) refreshFeed();
+                    if (!isShowingFavorites && !isShowingCache) refreshFeed();
                 };
                 right.appendChild(deleteBtn);
 
@@ -1562,7 +1772,7 @@
             saveSources();
             renderChips();
             renderTagsInManager();
-            if (!isShowingFavorites) refreshFeed();
+            if (!isShowingFavorites && !isShowingCache) refreshFeed();
         }
 
         // --- Data Fetching Logic ---
@@ -2012,17 +2222,33 @@
             };
 
             let mediaElem;
-            if (firstMedia.thumb && firstMedia.thumb.match(/\.(mp4|webm)$/i)) {
+            const isCachedVideo = firstMedia.type === 'video' && firstMedia.thumb && firstMedia.thumb.startsWith('/api/cache/');
+            if (firstMedia.thumb && (firstMedia.thumb.match(/\.(mp4|webm)$/i) || isCachedVideo)) {
                 mediaElem = document.createElement('video');
-                mediaElem.src = firstMedia.thumb;
                 mediaElem.muted = true;
-                mediaElem.autoplay = true;
                 mediaElem.loop = true;
                 mediaElem.playsInline = true;
                 mediaElem.className = 'w-full h-full object-cover transition-opacity duration-300 opacity-0';
-                mediaElem.onloadeddata = () => mediaElem.classList.remove('opacity-0');
-                
+                const revealVideo = () => mediaElem.classList.remove('opacity-0');
+                mediaElem.onloadeddata = revealVideo;
+                if (isCachedVideo) {
+                    mediaElem.preload = 'metadata';
+                    mediaElem.autoplay = false;
+                    mediaElem.onloadedmetadata = revealVideo;
+                    mediaElem.src = `${firstMedia.thumb}#t=0.1`;
+                    card.addEventListener('mouseenter', () => mediaElem.play().catch(() => {}));
+                    card.addEventListener('mouseleave', () => mediaElem.pause());
+                } else {
+                    mediaElem.autoplay = true;
+                    mediaElem.src = firstMedia.thumb;
+                }
+
                 mediaElem.onerror = () => {
+                    if (isCachedVideo) {
+                        mediaItems.forEach(m => currentImageMap.delete(m.src));
+                        card.remove();
+                        return;
+                    }
                     const fallbackImg = document.createElement('img');
                     fallbackImg.className = 'w-full h-full object-cover transition-opacity duration-300';
                     fallbackImg.loading = 'lazy';
@@ -2121,15 +2347,6 @@
             const userContainer = document.createElement('span');
             userContainer.className = 'flex items-center gap-1';
 
-            const userSpan = document.createElement('span');
-            userSpan.textContent = `u/${data.author}`;
-            userSpan.className = 'hover:text-white hover:underline cursor-pointer z-10 truncate max-w-[100px]';
-            userSpan.title = "Add user to search";
-            userSpan.onclick = (e) => {
-                e.stopPropagation();
-                addSource(`u/${data.author}`);
-            };
-
             const favBtn = document.createElement('button');
             const isFav = findFavoriteIndexBySrc(firstMedia.src) !== -1;
             favBtn.id = `fav-btn-${cardId}`;
@@ -2138,19 +2355,45 @@
             favBtn.title = "Toggle Favorite";
             favBtn.onclick = (e) => toggleFavorite(mediaWithMeta, customTitle, data.author, data.subreddit, cardId, e);
 
-            const blockBtn = document.createElement('button');
-            blockBtn.innerHTML = '🚫'; 
-            blockBtn.className = 'text-gray-400 hover:text-red-500 text-xs transition-colors z-20 p-1 rounded hover:bg-white/10';
-            blockBtn.title = `Block u/${data.author}`;
-            blockBtn.onclick = (e) => blockUser(data.author, e);
-
-            userContainer.appendChild(userSpan);
-            userContainer.appendChild(favBtn);
-            userContainer.appendChild(blockBtn);
-
             const subSpan = document.createElement('span');
-            subSpan.className = 'text-reddit font-bold truncate max-w-[80px] text-right';
-            subSpan.textContent = `r/${data.subreddit}`;
+
+            if (data.isCachedItem || !data.author) {
+                const metaLabel = document.createElement('span');
+                metaLabel.className = 'truncate max-w-[140px] text-gray-300';
+                const savedMs = data.cacheSavedAt || firstMedia.savedAt;
+                const sizeVal = data.cacheSize || firstMedia.size;
+                const parts = [];
+                if (savedMs) parts.push(new Date(savedMs).toLocaleDateString());
+                if (sizeVal) parts.push(formatBytes(sizeVal));
+                metaLabel.textContent = parts.length > 0 ? parts.join(' · ') : 'Local Cache';
+                userContainer.appendChild(metaLabel);
+                userContainer.appendChild(favBtn);
+
+                subSpan.className = 'text-emerald-400 font-bold truncate max-w-[90px] text-right';
+                subSpan.textContent = data.cacheHost || 'Cache';
+            } else {
+                const userSpan = document.createElement('span');
+                userSpan.textContent = `u/${data.author}`;
+                userSpan.className = 'hover:text-white hover:underline cursor-pointer z-10 truncate max-w-[100px]';
+                userSpan.title = "Add user to search";
+                userSpan.onclick = (e) => {
+                    e.stopPropagation();
+                    addSource(`u/${data.author}`);
+                };
+
+                const blockBtn = document.createElement('button');
+                blockBtn.innerHTML = '🚫'; 
+                blockBtn.className = 'text-gray-400 hover:text-red-500 text-xs transition-colors z-20 p-1 rounded hover:bg-white/10';
+                blockBtn.title = `Block u/${data.author}`;
+                blockBtn.onclick = (e) => blockUser(data.author, e);
+
+                userContainer.appendChild(userSpan);
+                userContainer.appendChild(favBtn);
+                userContainer.appendChild(blockBtn);
+
+                subSpan.className = 'text-reddit font-bold truncate max-w-[80px] text-right';
+                subSpan.textContent = `r/${data.subreddit}`;
+            }
 
             authorP.appendChild(userContainer);
             authorP.appendChild(subSpan);
@@ -2467,14 +2710,22 @@
                 : (modalItems.length - 1 - modalIndex);
             if (remaining > 3) return;
 
-            const activeItems = subreddits.filter(s => s.active);
-            const hasMore = activeItems.some(s => cursors[s.name] !== null);
-            if (!hasMore) return;
+            if (isShowingCache) {
+                if (!cacheHasMore) return;
+            } else {
+                const activeItems = subreddits.filter(s => s.active);
+                const hasMore = activeItems.some(s => cursors[s.name] !== null);
+                if (!hasMore) return;
+            }
 
             const prevCardCount = document.querySelectorAll('.card').length;
             isModalFetchingMore = true;
             try {
-                await fetchImages();
+                if (isShowingCache) {
+                    await fetchCachedMedia();
+                } else {
+                    await fetchImages();
+                }
                 const allCards = Array.from(document.querySelectorAll('.card'));
                 const newCards = allCards.slice(prevCardCount);
                 if (newCards.length > 0 && !modal.classList.contains('hidden')) {
@@ -2752,7 +3003,7 @@
                         item.src2,
                         item.fallbackSrc,
                         item.fallbackSrc2,
-                        item.src ? `/api/proxy?url=${encodeURIComponent(item.src)}` : null
+                        (item.src && !item.src.startsWith('/api/cache/')) ? `/api/proxy?url=${encodeURIComponent(item.src)}` : null
                     ];
                 }
                 sources = sources.filter((v, i, a) => v && a.indexOf(v) === i);
