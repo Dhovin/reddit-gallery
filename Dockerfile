@@ -10,7 +10,7 @@ RUN apk add --no-cache su-exec shadow
 COPY package*.json ./
 
 # Install only production dependencies
-RUN npm install --only=production
+RUN npm ci --omit=dev
 
 # Copy application files and folders
 COPY server.js ./

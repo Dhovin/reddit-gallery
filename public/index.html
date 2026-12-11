@@ -248,6 +248,15 @@
                     <option value="largest">Largest</option>
                     <option value="random">Random</option>
                 </select>
+                <div class="flex items-center gap-1 bg-black/30 p-1 rounded-lg border border-emerald-500/20">
+                    <button data-cache-view="posts" onclick="setCacheViewMode('posts')" class="px-3 py-1 rounded text-xs font-bold bg-emerald-500 text-white transition-colors">Posts</button>
+                    <button data-cache-view="files" onclick="setCacheViewMode('files')" class="px-3 py-1 rounded text-xs font-bold text-gray-300 hover:text-white transition-colors">Files</button>
+                </div>
+                <input id="cache-filter-sub" list="cache-sub-list" placeholder="Subreddit" oninput="setCacheFilterSub(this.value)" class="bg-card text-gray-200 border border-emerald-500/30 rounded-lg px-3 py-1.5 text-xs w-28 focus:outline-none focus:border-emerald-400">
+                <datalist id="cache-sub-list"></datalist>
+                <input id="cache-filter-author" list="cache-author-list" placeholder="Author" oninput="setCacheFilterAuthor(this.value)" class="bg-card text-gray-200 border border-emerald-500/30 rounded-lg px-3 py-1.5 text-xs w-28 focus:outline-none focus:border-emerald-400">
+                <datalist id="cache-author-list"></datalist>
+                <input id="cache-search-q" placeholder="Search title" oninput="setCacheSearch(this.value)" class="bg-card text-gray-200 border border-emerald-500/30 rounded-lg px-3 py-1.5 text-xs w-32 focus:outline-none focus:border-emerald-400">
                 <button onclick="triggerRefresh()" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-1.5 rounded-full font-bold transition-colors text-sm shadow flex items-center gap-2">
                     &larr; Back to Feed
                 </button>
@@ -613,6 +622,10 @@
         let cacheFilterType = 'all';
         let cacheSort = 'newest';
         let cacheRandomSeed = String(Date.now());
+        let cacheViewMode = 'posts'; // 'posts' = offline feed reconstruction, 'files' = per-file index
+        let cacheFilterSubreddit = '';
+        let cacheFilterAuthor = '';
+        let cacheSearchQuery = '';
         const CACHE_PAGE_SIZE = 60;
         let observer;
         
@@ -638,7 +651,18 @@
         const cacheBanner = document.getElementById('cache-banner');
         const cacheLabel = document.getElementById('cache-label');
 
-        function getProxiedImageUrl(url) {
+        function buildProxyContextParams(context) {
+            if (!context) return '';
+            const params = [];
+            if (context.author) params.push(`author=${encodeURIComponent(context.author)}`);
+            if (context.subreddit) params.push(`subreddit=${encodeURIComponent(context.subreddit)}`);
+            if (context.title) params.push(`title=${encodeURIComponent(context.title)}`);
+            if (context.permalink) params.push(`permalink=${encodeURIComponent(context.permalink)}`);
+            if (context.postId) params.push(`postId=${encodeURIComponent(context.postId)}`);
+            return params.length ? '&' + params.join('&') : '';
+        }
+
+        function getProxiedImageUrl(url, context) {
             if (!url) return '';
             // If it's one of our allowed hosts, route it through our local proxy!
             const allowedHosts = [
@@ -650,7 +674,7 @@
                 const parsedUrl = new URL(url);
                 const isAllowed = allowedHosts.some(host => parsedUrl.hostname === host || parsedUrl.hostname.endsWith('.' + host));
                 if (isAllowed) {
-                    return `/api/proxy?url=${encodeURIComponent(url)}`;
+                    return `/api/proxy?url=${encodeURIComponent(url)}${buildProxyContextParams(context)}`;
                 }
             } catch (e) {}
             return url;
@@ -894,7 +918,11 @@
                     url: url,
                     fallbackUrls: tryUrls,
                     type: type,
-                    title: mapData.title || ''
+                    title: mapData.title || '',
+                    author: mapData.author || '',
+                    subreddit: mapData.subreddit || '',
+                    permalink: mapData.permalink || '',
+                    postId: mapData.postId || ''
                 };
             });
 
@@ -982,12 +1010,13 @@
                 else if (ct.includes('image/jpeg')) ext = '.jpg';
             }
             const filename = cleanTitle ? `${cleanTitle}${ext}` : rawLeaf;
+            const itemContext = { author: item.author, subreddit: item.subreddit, title: item.title, permalink: item.permalink, postId: item.postId };
             const isCached = item.src.startsWith('/api/cache/');
             const isProxied = !isCached && getProxiedImageUrl(item.src).startsWith('/api/proxy');
             const downloadUrl = isCached
                 ? `${item.src}?download=1&filename=${encodeURIComponent(filename)}`
                 : (isProxied
-                    ? `/api/proxy?url=${encodeURIComponent(item.src)}&download=1&filename=${encodeURIComponent(filename)}`
+                    ? `/api/proxy?url=${encodeURIComponent(item.src)}&download=1&filename=${encodeURIComponent(filename)}${buildProxyContextParams(itemContext)}`
                     : item.src);
 
             const a = document.createElement('a');
@@ -1085,7 +1114,11 @@
                     type: m.type,
                     src2: m.src2,
                     fallbackSrc: m.fallbackSrc,
-                    fallbackSrc2: m.fallbackSrc2
+                    fallbackSrc2: m.fallbackSrc2,
+                    author: fav.author || '',
+                    subreddit: fav.subreddit || '',
+                    permalink: fav.permalink || '',
+                    postId: fav.postId || ''
                 }));
             });
         }
@@ -1118,14 +1151,45 @@
                     ? 'px-3 py-1 rounded text-xs font-bold bg-emerald-500 text-white transition-colors'
                     : 'px-3 py-1 rounded text-xs font-bold text-gray-300 hover:text-white transition-colors';
             });
+            document.querySelectorAll('[data-cache-view]').forEach(btn => {
+                const isActive = btn.dataset.cacheView === cacheViewMode;
+                btn.className = isActive
+                    ? 'px-3 py-1 rounded text-xs font-bold bg-emerald-500 text-white transition-colors'
+                    : 'px-3 py-1 rounded text-xs font-bold text-gray-300 hover:text-white transition-colors';
+            });
             const sortSelect = document.getElementById('cache-sort-select');
-            if (sortSelect && sortSelect.value !== cacheSort) {
-                sortSelect.value = cacheSort;
+            if (sortSelect) {
+                if (cacheViewMode === 'posts') {
+                    sortSelect.value = cacheSort === 'oldest' ? 'oldest' : 'newest';
+                    Array.from(sortSelect.options).forEach(opt => {
+                        opt.disabled = ['largest', 'random'].includes(opt.value);
+                    });
+                } else {
+                    sortSelect.value = cacheSort;
+                    Array.from(sortSelect.options).forEach(opt => { opt.disabled = false; });
+                }
+            }
+        }
+
+        function applyFacets(facets) {
+            if (!facets) return;
+            const subList = document.getElementById('cache-sub-list');
+            const authorList = document.getElementById('cache-author-list');
+            if (subList && Array.isArray(facets.subreddits)) {
+                subList.innerHTML = facets.subreddits.map(f => `<option value="${escapeHtml(f.name)}">${f.count}</option>`).join('');
+            }
+            if (authorList && Array.isArray(facets.authors)) {
+                authorList.innerHTML = facets.authors.map(f => `<option value="${escapeHtml(f.name)}">${f.count}</option>`).join('');
             }
         }
 
         function setCacheFilter(type) {
             cacheFilterType = type;
+            showCached(false);
+        }
+
+        function setCacheViewMode(mode) {
+            cacheViewMode = mode === 'files' ? 'files' : 'posts';
             showCached(false);
         }
 
@@ -1137,10 +1201,35 @@
             showCached(false);
         }
 
+        function setCacheFilterSub(value) {
+            cacheFilterSubreddit = (value || '').trim();
+            showCached(false);
+        }
+
+        function setCacheFilterAuthor(value) {
+            cacheFilterAuthor = (value || '').trim();
+            showCached(false);
+        }
+
+        function setCacheSearch(value) {
+            cacheSearchQuery = (value || '').trim();
+            showCached(false);
+        }
+
         async function showCached(resetFilters = false) {
             if (resetFilters) {
                 cacheFilterType = 'all';
                 cacheSort = 'newest';
+                cacheViewMode = 'posts';
+                cacheFilterSubreddit = '';
+                cacheFilterAuthor = '';
+                cacheSearchQuery = '';
+                const subInput = document.getElementById('cache-filter-sub');
+                const authorInput = document.getElementById('cache-filter-author');
+                const qInput = document.getElementById('cache-search-q');
+                if (subInput) subInput.value = '';
+                if (authorInput) authorInput.value = '';
+                if (qInput) qInput.value = '';
             }
             isShowingCache = true;
             isShowingFavorites = false;
@@ -1168,61 +1257,132 @@
             statusMsg.classList.add('hidden');
 
             try {
-                const url = `/api/cache?offset=${cacheOffset}&limit=${CACHE_PAGE_SIZE}&type=${encodeURIComponent(cacheFilterType)}&sort=${encodeURIComponent(cacheSort)}&seed=${encodeURIComponent(cacheRandomSeed)}${forceRefresh ? '&refresh=1' : ''}`;
-                const res = await fetch(url);
-                if (!res.ok) {
-                    throw new Error(`Server returned HTTP ${res.status}`);
-                }
-                const data = await res.json();
+                const refreshParam = forceRefresh ? '&refresh=1' : '';
+                const filterParams = `&subreddit=${encodeURIComponent(cacheFilterSubreddit)}&author=${encodeURIComponent(cacheFilterAuthor)}&q=${encodeURIComponent(cacheSearchQuery)}`;
 
-                if (cacheLabel) {
-                    cacheLabel.textContent = `Cached (${(data.totalAll || 0).toLocaleString()})`;
-                }
-                const bannerTitle = document.getElementById('cache-banner-title');
-                if (bannerTitle) {
-                    const shownCount = (data.total || 0).toLocaleString();
-                    const allCount = (data.totalAll || 0).toLocaleString();
-                    const countText = cacheFilterType === 'all'
-                        ? `${allCount} items`
-                        : `${shownCount} of ${allCount} items`;
-                    bannerTitle.textContent = `Viewing Local Cache (${countText} · ${formatBytes(data.totalBytes || 0)})`;
-                }
+                if (cacheViewMode === 'posts') {
+                    const url = `/api/cache/posts?offset=${cacheOffset}&limit=${CACHE_PAGE_SIZE}&type=${encodeURIComponent(cacheFilterType)}&sort=${encodeURIComponent(cacheSort)}${filterParams}${refreshParam}`;
+                    const res = await fetch(url);
+                    if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
+                    const data = await res.json();
 
-                const items = Array.isArray(data.items) ? data.items : [];
-                items.forEach(item => {
-                    const mediaObj = {
-                        src: item.url,
-                        thumb: item.url,
-                        type: item.type,
-                        contentType: item.contentType,
-                        fallbackSrc: item.targetUrl || null,
-                        size: item.size,
-                        savedAt: item.savedAt
-                    };
-                    const postData = {
-                        author: '',
-                        subreddit: '',
-                        title: item.label || item.id,
-                        permalink: '',
-                        isCachedItem: true,
-                        cacheHost: item.host,
-                        cacheSize: item.size,
-                        cacheSavedAt: item.savedAt
-                    };
-                    createCard(postData, [mediaObj], postData.title);
-                    currentImageMap.set(mediaObj.src, {
-                        title: postData.title,
-                        type: mediaObj.type,
-                        fallbackSrc: mediaObj.fallbackSrc
+                    if (cacheLabel) cacheLabel.textContent = `Cached (${(data.totalAll || 0).toLocaleString()})`;
+                    applyFacets(data.facets);
+
+                    const bannerTitle = document.getElementById('cache-banner-title');
+                    if (bannerTitle) {
+                        const shownCount = (data.total || 0).toLocaleString();
+                        const allCount = (data.totalAll || 0).toLocaleString();
+                        const countText = cacheFilterType === 'all' && !cacheFilterSubreddit && !cacheFilterAuthor && !cacheSearchQuery
+                            ? `${allCount} posts`
+                            : `${shownCount} of ${allCount} posts`;
+                        bannerTitle.textContent = `Viewing Local Cache (${countText} · ${formatBytes(data.totalBytes || 0)})`;
+                    }
+
+                    const posts = Array.isArray(data.posts) ? data.posts : [];
+                    posts.forEach(post => {
+                        const mediaItems = post.items.map(it => ({
+                            src: it.url,
+                            thumb: it.url,
+                            type: it.type,
+                            contentType: it.contentType,
+                            fallbackSrc: it.targetUrl || null,
+                            size: it.size,
+                            savedAt: post.savedAt,
+                            author: post.author,
+                            subreddit: post.subreddit,
+                            permalink: post.permalink,
+                            postId: post.postId
+                        }));
+                        const postData = {
+                            id: post.postId || '',
+                            author: post.author,
+                            subreddit: post.subreddit,
+                            title: post.title,
+                            permalink: post.permalink
+                        };
+                        createCard(postData, mediaItems, post.title);
+                        mediaItems.forEach(m => currentImageMap.set(m.src, {
+                            title: post.title,
+                            type: m.type,
+                            fallbackSrc: m.fallbackSrc,
+                            author: post.author,
+                            subreddit: post.subreddit,
+                            permalink: post.permalink,
+                            postId: post.postId
+                        }));
                     });
-                });
 
-                cacheOffset += items.length;
-                cacheHasMore = Boolean(data.hasMore);
+                    cacheOffset += posts.length;
+                    cacheHasMore = Boolean(data.hasMore);
 
-                if (grid.children.length === 0) {
-                    statusMsg.innerHTML = '<span class="text-gray-400">No cached media found.</span>';
-                    statusMsg.classList.remove('hidden');
+                    if (grid.children.length === 0) {
+                        statusMsg.innerHTML = '<span class="text-gray-400">No cached posts match the current filters.</span>';
+                        statusMsg.classList.remove('hidden');
+                    }
+                } else {
+                    const url = `/api/cache?offset=${cacheOffset}&limit=${CACHE_PAGE_SIZE}&type=${encodeURIComponent(cacheFilterType)}&sort=${encodeURIComponent(cacheSort)}&seed=${encodeURIComponent(cacheRandomSeed)}${filterParams}${refreshParam}`;
+                    const res = await fetch(url);
+                    if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
+                    const data = await res.json();
+
+                    if (cacheLabel) cacheLabel.textContent = `Cached (${(data.totalAll || 0).toLocaleString()})`;
+                    applyFacets(data.facets);
+
+                    const bannerTitle = document.getElementById('cache-banner-title');
+                    if (bannerTitle) {
+                        const shownCount = (data.total || 0).toLocaleString();
+                        const allCount = (data.totalAll || 0).toLocaleString();
+                        const countText = cacheFilterType === 'all' && !cacheFilterSubreddit && !cacheFilterAuthor && !cacheSearchQuery
+                            ? `${allCount} items`
+                            : `${shownCount} of ${allCount} items`;
+                        bannerTitle.textContent = `Viewing Local Cache (${countText} · ${formatBytes(data.totalBytes || 0)})`;
+                    }
+
+                    const items = Array.isArray(data.items) ? data.items : [];
+                    items.forEach(item => {
+                        const mediaObj = {
+                            src: item.url,
+                            thumb: item.url,
+                            type: item.type,
+                            contentType: item.contentType,
+                            fallbackSrc: item.targetUrl || null,
+                            size: item.size,
+                            savedAt: item.savedAt,
+                            author: item.author || '',
+                            subreddit: item.subreddit || '',
+                            permalink: item.permalink || '',
+                            postId: item.postId || ''
+                        };
+                        const postData = {
+                            id: item.postId || '',
+                            author: item.author || '',
+                            subreddit: item.subreddit || '',
+                            title: item.title || item.label || item.id,
+                            permalink: item.permalink || '',
+                            cacheHost: item.host,
+                            cacheSize: item.size,
+                            cacheSavedAt: item.savedAt
+                        };
+                        createCard(postData, [mediaObj], postData.title);
+                        currentImageMap.set(mediaObj.src, {
+                            title: postData.title,
+                            type: mediaObj.type,
+                            fallbackSrc: mediaObj.fallbackSrc,
+                            author: item.author || '',
+                            subreddit: item.subreddit || '',
+                            permalink: item.permalink || '',
+                            postId: item.postId || ''
+                        });
+                    });
+
+                    cacheOffset += items.length;
+                    cacheHasMore = Boolean(data.hasMore);
+
+                    if (grid.children.length === 0) {
+                        statusMsg.innerHTML = '<span class="text-gray-400">No cached media match the current filters.</span>';
+                        statusMsg.classList.remove('hidden');
+                    }
                 }
             } catch (err) {
                 console.error('Failed to load cached media:', err);
@@ -1917,7 +2077,11 @@
                                     type: item.type,
                                     src2: item.src2,
                                     fallbackSrc: item.fallbackSrc,
-                                    fallbackSrc2: item.fallbackSrc2
+                                    fallbackSrc2: item.fallbackSrc2,
+                                    author: postData.author || '',
+                                    subreddit: postData.subreddit || '',
+                                    permalink: postData.permalink || '',
+                                    postId: postData.id || ''
                                 });
                             });
                             addedCount++;
@@ -2178,6 +2342,7 @@
             card.id = `card-${cardId}`;
             card.className = 'card group relative bg-card rounded-xl overflow-hidden shadow-lg hover:shadow-2xl hover:scale-[1.02] transition-all duration-300 aspect-square cursor-pointer';
             
+            const cardContext = { author: data.author, subreddit: data.subreddit, title: customTitle, permalink: data.permalink || '', postId: data.id || '' };
             const mediaWithMeta = mediaItems.map(m => ({
                 src: m.src,
                 src2: m.src2,
@@ -2190,6 +2355,7 @@
                 author: data.author,
                 subreddit: data.subreddit,
                 permalink: data.permalink || '',
+                postId: data.id || '',
                 cardId: cardId
             }));
             card.dataset.media = JSON.stringify(mediaWithMeta);
@@ -2256,9 +2422,9 @@
                     
                     let triedImgIdx = 0;
                     const imgOptions = [
-                        getProxiedImageUrl(firstMedia.src),
+                        getProxiedImageUrl(firstMedia.src, cardContext),
                         firstMedia.src,
-                        getProxiedImageUrl(firstMedia.thumb),
+                        getProxiedImageUrl(firstMedia.thumb, cardContext),
                         firstMedia.thumb
                     ].filter((v, i, a) => v && a.indexOf(v) === i);
                     
@@ -2283,9 +2449,9 @@
                 
                 let currentSrcIdx = 0;
                 const srcOptions = [
-                    getProxiedImageUrl(firstMedia.thumb),
+                    getProxiedImageUrl(firstMedia.thumb, cardContext),
                     firstMedia.thumb,
-                    firstMedia.type !== 'video' ? getProxiedImageUrl(firstMedia.src) : null,
+                    firstMedia.type !== 'video' ? getProxiedImageUrl(firstMedia.src, cardContext) : null,
                     firstMedia.type !== 'video' ? firstMedia.src : null
                 ].filter((v, i, a) => v && a.indexOf(v) === i);
 
@@ -2357,7 +2523,7 @@
 
             const subSpan = document.createElement('span');
 
-            if (data.isCachedItem || !data.author) {
+            if (!data.author) {
                 const metaLabel = document.createElement('span');
                 metaLabel.className = 'truncate max-w-[140px] text-gray-300';
                 const savedMs = data.cacheSavedAt || firstMedia.savedAt;
@@ -2392,7 +2558,7 @@
                 userContainer.appendChild(blockBtn);
 
                 subSpan.className = 'text-reddit font-bold truncate max-w-[80px] text-right';
-                subSpan.textContent = `r/${data.subreddit}`;
+                subSpan.textContent = data.subreddit ? `r/${data.subreddit}` : '';
             }
 
             authorP.appendChild(userContainer);
@@ -2528,13 +2694,13 @@
             try { modalAudio.load(); } catch (e) {}
         }
 
-        function loadModalAudio(audioSources) {
+        function loadModalAudio(audioSources, context) {
             stopModalAudio();
             if (!modalAudio || !Array.isArray(audioSources) || audioSources.length === 0) return;
             const gen = modalAudioLoadGen;
             const proxiedSources = audioSources
                 .filter(Boolean)
-                .map(u => getProxiedImageUrl(u))
+                .map(u => getProxiedImageUrl(u, context))
                 .filter((v, i, a) => v && a.indexOf(v) === i);
 
             let idx = 0;
@@ -2927,6 +3093,7 @@
             const isFav = findFavoriteIndexBySrc(item.src) !== -1;
             const isSelected = selectedImages.has(item.src);
             const renderAsVideo = item.type ? item.type === 'video' : isMediaVideo(item.src, null);
+            const modalContext = { author: item.author, subreddit: item.subreddit, title: item.title || displayTitle, permalink: item.permalink, postId: item.postId };
 
             const metaParts = [];
             if (item.author) metaParts.push(`u/${escapeHtml(item.author)}`);
@@ -2991,7 +3158,7 @@
                 if (item.src && item.src.includes('redgifs.com')) {
                     // Prioritize local proxy for RedGIFs to play instantly and avoid CDN 403 blocks
                     sources = [
-                        `/api/proxy?url=${encodeURIComponent(item.src)}`,
+                        `/api/proxy?url=${encodeURIComponent(item.src)}${buildProxyContextParams(modalContext)}`,
                         item.src,
                         item.src2,
                         item.fallbackSrc,
@@ -3003,7 +3170,7 @@
                         item.src2,
                         item.fallbackSrc,
                         item.fallbackSrc2,
-                        (item.src && !item.src.startsWith('/api/cache/')) ? `/api/proxy?url=${encodeURIComponent(item.src)}` : null
+                        (item.src && !item.src.startsWith('/api/cache/')) ? `/api/proxy?url=${encodeURIComponent(item.src)}${buildProxyContextParams(modalContext)}` : null
                     ];
                 }
                 sources = sources.filter((v, i, a) => v && a.indexOf(v) === i);
@@ -3012,7 +3179,7 @@
                     ? item.audioSources
                     : getRedditAudioCandidates(item.src);
                 if (audioList.length > 0) {
-                    loadModalAudio(audioList);
+                    loadModalAudio(audioList, modalContext);
                 }
 
                 let currentVideoSrcIdx = 0;
@@ -3070,11 +3237,11 @@
 
                 let currentImgIdx = 0;
                 const imgOptions = [
-                    getProxiedImageUrl(item.src),
+                    getProxiedImageUrl(item.src, modalContext),
                     item.src,
-                    item.fallbackSrc ? getProxiedImageUrl(item.fallbackSrc) : null,
+                    item.fallbackSrc ? getProxiedImageUrl(item.fallbackSrc, modalContext) : null,
                     item.fallbackSrc,
-                    item.thumb ? getProxiedImageUrl(item.thumb) : null,
+                    item.thumb ? getProxiedImageUrl(item.thumb, modalContext) : null,
                     item.thumb
                 ].filter((v, i, a) => v && a.indexOf(v) === i);
 
@@ -3110,11 +3277,11 @@
                 
                 if (nextItem && nextItem.type === 'image') {
                     const preloadNext = new Image();
-                    preloadNext.src = getProxiedImageUrl(nextItem.src);
+                    preloadNext.src = getProxiedImageUrl(nextItem.src, { author: nextItem.author, subreddit: nextItem.subreddit, title: nextItem.title, permalink: nextItem.permalink, postId: nextItem.postId });
                 }
                 if (prevItem && prevItem.type === 'image') {
                     const preloadPrev = new Image();
-                    preloadPrev.src = getProxiedImageUrl(prevItem.src);
+                    preloadPrev.src = getProxiedImageUrl(prevItem.src, { author: prevItem.author, subreddit: prevItem.subreddit, title: prevItem.title, permalink: prevItem.permalink, postId: prevItem.postId });
                 }
             }
         }

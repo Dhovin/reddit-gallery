@@ -262,6 +262,44 @@ function invalidateCacheIndex() {
     cacheIndexBuiltAt = 0;
 }
 
+// Post-context fields persisted into cache metadata for offline feed reconstruction
+const META_FIELD_LIMITS = {
+    author: 64,
+    subreddit: 100,
+    title: 200,
+    permalink: 300,
+    postId: 32
+};
+
+function sanitizeMetaString(value, maxLen) {
+    if (typeof value !== 'string') return '';
+    return value.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen);
+}
+
+function extractCacheContext(source) {
+    const context = {};
+    if (!source || typeof source !== 'object') return context;
+    for (const [key, maxLen] of Object.entries(META_FIELD_LIMITS)) {
+        const value = sanitizeMetaString(source[key], maxLen);
+        if (value) context[key] = value;
+    }
+    return context;
+}
+
+function computeCacheFacets(allItems) {
+    const subCounts = new Map();
+    const authorCounts = new Map();
+    for (const item of allItems) {
+        if (item.subreddit) subCounts.set(item.subreddit, (subCounts.get(item.subreddit) || 0) + 1);
+        if (item.author) authorCounts.set(item.author, (authorCounts.get(item.author) || 0) + 1);
+    }
+    const topN = (map) => Array.from(map.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+        .slice(0, 300);
+    return { subreddits: topN(subCounts), authors: topN(authorCounts) };
+}
+
 function seededHash(seed, str) {
     const input = `${seed}:${str}`;
     let h = 2166136261;
@@ -338,7 +376,7 @@ function getCacheIndex(forceRefresh = false) {
             } catch (_) {}
         }
 
-        items.push({
+        const cacheItem = {
             id: name,
             url: `/api/cache/${name}`,
             targetUrl,
@@ -348,7 +386,15 @@ function getCacheIndex(forceRefresh = false) {
             savedAt,
             host,
             label
-        });
+        };
+        // Post context (author/subreddit/title/permalink/postId) enables offline feed reconstruction
+        if (typeof meta.author === 'string' && meta.author) cacheItem.author = meta.author;
+        if (typeof meta.subreddit === 'string' && meta.subreddit) cacheItem.subreddit = meta.subreddit;
+        if (typeof meta.title === 'string' && meta.title) cacheItem.title = meta.title;
+        if (typeof meta.permalink === 'string' && meta.permalink) cacheItem.permalink = meta.permalink;
+        if (typeof meta.postId === 'string' && meta.postId) cacheItem.postId = meta.postId;
+
+        items.push(cacheItem);
     }
 
     cacheIndex = items;
@@ -656,6 +702,9 @@ app.get('/api/cache', (req, res) => {
         const sortMode = ['newest', 'oldest', 'largest', 'random'].includes(sortParam) ? sortParam : 'newest';
         const seed = typeof req.query.seed === 'string' && req.query.seed ? req.query.seed : 'default';
         const forceRefresh = req.query.refresh === '1';
+        const filterSubreddit = typeof req.query.subreddit === 'string' ? req.query.subreddit.trim().toLowerCase() : '';
+        const filterAuthor = typeof req.query.author === 'string' ? req.query.author.trim().toLowerCase() : '';
+        const searchQuery = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
 
         const allItems = getCacheIndex(forceRefresh);
         const counts = { image: 0, video: 0 };
@@ -666,9 +715,15 @@ app.get('/api/cache', (req, res) => {
             totalBytes += item.size;
         }
 
-        const filtered = filterType === 'all'
+        let filtered = filterType === 'all'
             ? allItems.slice()
             : allItems.filter(item => item.type === filterType);
+
+        if (filterSubreddit) filtered = filtered.filter(item => (item.subreddit || '').toLowerCase() === filterSubreddit);
+        if (filterAuthor) filtered = filtered.filter(item => (item.author || '').toLowerCase() === filterAuthor);
+        if (searchQuery) filtered = filtered.filter(item =>
+            (item.title || '').toLowerCase().includes(searchQuery) || (item.label || '').toLowerCase().includes(searchQuery)
+        );
 
         if (sortMode === 'oldest') {
             filtered.sort((a, b) => a.savedAt - b.savedAt);
@@ -686,6 +741,7 @@ app.get('/api/cache', (req, res) => {
             totalAll: allItems.length,
             counts,
             totalBytes,
+            facets: computeCacheFacets(allItems),
             offset,
             limit,
             hasMore: offset + items.length < filtered.length,
@@ -694,6 +750,100 @@ app.get('/api/cache', (req, res) => {
     } catch (err) {
         log.error('GET /api/cache failed:', err);
         res.status(500).json({ error: 'Failed to read local cache index' });
+    }
+});
+
+// GET Cached Posts Index (groups cached media by post for offline feed reconstruction)
+// Must be registered BEFORE /api/cache/:id so "posts" is not treated as a cache ID.
+app.get('/api/cache/posts', (req, res) => {
+    try {
+        const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+        const limit = req.query.limit === '0'
+            ? 0
+            : Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 30));
+        const typeParam = typeof req.query.type === 'string' ? req.query.type.toLowerCase() : 'all';
+        const filterType = (typeParam === 'image' || typeParam === 'video') ? typeParam : 'all';
+        const sortParam = typeof req.query.sort === 'string' ? req.query.sort.toLowerCase() : 'newest';
+        const sortMode = (sortParam === 'oldest') ? 'oldest' : 'newest';
+        const filterSubreddit = typeof req.query.subreddit === 'string' ? req.query.subreddit.trim().toLowerCase() : '';
+        const filterAuthor = typeof req.query.author === 'string' ? req.query.author.trim().toLowerCase() : '';
+        const searchQuery = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+        const forceRefresh = req.query.refresh === '1';
+
+        const allItems = getCacheIndex(forceRefresh);
+        const facets = computeCacheFacets(allItems);
+        let totalBytes = 0;
+        for (const item of allItems) totalBytes += item.size;
+
+        // Group cached files into posts: postId -> permalink -> author+title -> standalone file
+        const postMap = new Map();
+        for (const item of allItems) {
+            const key = item.postId
+                || item.permalink
+                || ((item.author && item.title) ? `${item.author}::${item.title}` : null)
+                || item.id;
+            let post = postMap.get(key);
+            if (!post) {
+                post = {
+                    postId: item.postId || '',
+                    author: item.author || '',
+                    subreddit: item.subreddit || '',
+                    title: item.title || item.label || item.id,
+                    permalink: item.permalink || '',
+                    savedAt: item.savedAt,
+                    items: []
+                };
+                postMap.set(key, post);
+            }
+            // Prefer richer context if a later file in the same post carries it
+            if (!post.author && item.author) post.author = item.author;
+            if (!post.subreddit && item.subreddit) post.subreddit = item.subreddit;
+            if (!post.permalink && item.permalink) post.permalink = item.permalink;
+            if (!post.postId && item.postId) post.postId = item.postId;
+            if (!post.title && item.title) post.title = item.title;
+            if (item.savedAt > post.savedAt) post.savedAt = item.savedAt;
+            post.items.push({
+                id: item.id,
+                url: item.url,
+                type: item.type,
+                contentType: item.contentType,
+                size: item.size,
+                targetUrl: item.targetUrl
+            });
+        }
+
+        let posts = Array.from(postMap.values());
+
+        if (filterType !== 'all') {
+            posts = posts
+                .map(post => ({ ...post, items: post.items.filter(it => it.type === filterType) }))
+                .filter(post => post.items.length > 0);
+        }
+        if (filterSubreddit) posts = posts.filter(p => (p.subreddit || '').toLowerCase() === filterSubreddit);
+        if (filterAuthor) posts = posts.filter(p => (p.author || '').toLowerCase() === filterAuthor);
+        if (searchQuery) posts = posts.filter(p => (p.title || '').toLowerCase().includes(searchQuery));
+
+        posts.sort((a, b) => sortMode === 'oldest' ? a.savedAt - b.savedAt : b.savedAt - a.savedAt);
+
+        const total = posts.length;
+        const page = limit === 0 ? [] : posts.slice(offset, offset + limit).map(post => ({
+            ...post,
+            itemCount: post.items.length
+        }));
+
+        res.json({
+            total,
+            totalAll: postMap.size,
+            totalBytes,
+            facets,
+            offset,
+            limit,
+            hasMore: offset + page.length < total,
+            posts: page
+        });
+    } catch (err) {
+        log.error('GET /api/cache/posts failed:', err);
+        res.status(500).json({ error: 'Failed to read cached posts index' });
     }
 });
 
@@ -778,6 +928,7 @@ app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
     const targetUrl = req.query.url;
     const isDownload = req.query.download === '1' || req.query.download === 'true';
     const requestedFilename = typeof req.query.filename === 'string' ? req.query.filename : '';
+    const cacheContext = extractCacheContext(req.query);
     if (!targetUrl || typeof targetUrl !== 'string') {
         return res.status(400).json({ error: 'Missing or invalid url parameter' });
     }
@@ -894,6 +1045,17 @@ app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
                 const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
                 const stats = fs.statSync(cacheFilePath);
                 const contentType = metadata.contentType || 'application/octet-stream';
+
+                // Backfill missing post context when this request supplies it (first-context-wins)
+                if (Object.keys(cacheContext).length > 0) {
+                    let metaChanged = false;
+                    for (const [key, value] of Object.entries(cacheContext)) {
+                        if (!metadata[key]) { metadata[key] = value; metaChanged = true; }
+                    }
+                    if (metaChanged) {
+                        try { fs.writeFileSync(metadataPath, JSON.stringify(metadata), 'utf8'); } catch (e) {}
+                    }
+                }
 
                 res.setHeader('Content-Type', contentType);
                 res.setHeader('Accept-Ranges', 'bytes');
@@ -1041,7 +1203,7 @@ app.get('/api/proxy', proxyRateLimiter, async (req, res) => {
             if (isCleanedUp) return;
             try {
                 fs.renameSync(tempFilePath, cacheFilePath);
-                fs.writeFileSync(metadataPath, JSON.stringify({ contentType, targetUrl, savedAt: Date.now() }), 'utf8');
+                fs.writeFileSync(metadataPath, JSON.stringify({ contentType, targetUrl, savedAt: Date.now(), ...cacheContext }), 'utf8');
                 invalidateCacheIndex();
                 setTimeout(pruneCache, 100);
             } catch (metaErr) {
@@ -1132,6 +1294,7 @@ app.post('/api/download-zip', downloadRateLimiter, async (req, res) => {
 
     for (const item of items) {
         if (isAborted) break;
+        const itemContext = extractCacheContext(item);
         const primaryUrl = item.url;
         const candidateUrls = [primaryUrl, ...(item.fallbackUrls || [])].filter(Boolean);
         if (candidateUrls.length === 0) continue;
@@ -1245,7 +1408,7 @@ app.post('/api/download-zip', downloadRateLimiter, async (req, res) => {
                     const stats = fs.statSync(cacheFilePath);
                     if (stats.size > 1000 && !isAborted) {
                         try {
-                            fs.writeFileSync(metadataPath, JSON.stringify({ contentType, targetUrl, savedAt: Date.now() }), 'utf8');
+                            fs.writeFileSync(metadataPath, JSON.stringify({ contentType, targetUrl, savedAt: Date.now(), ...itemContext }), 'utf8');
                         } catch (metaErr) {
                             log.warn(`ZIP generation: Failed to save metadata for ${cacheFilePath}: ${metaErr.message}`);
                         }
